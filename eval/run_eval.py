@@ -141,44 +141,56 @@ def read_session_transcript(session_id, expected_slug):
     THEN `selfhost-install <expected_slug>` — not a guessed slug or a direct
     `docker run`. Returns None if the transcript can't be read (treated as FAIL).
 
-    Schema (verified against ~/.hermes/sessions/session_<id>.json): messages[] with
-    role=assistant carrying tool_calls[{function:{name,arguments}}] and role=tool
-    carrying tool_call_id + content (JSON {output,exit_code,...}).
+    Source of truth is ~/.hermes/state.db (SQLite), NOT a JSON file: the `messages`
+    table holds role/content/tool_call_id/tool_calls/tool_name/timestamp. Assistant rows
+    carry tool_calls = JSON [{id, call_id, function:{name, arguments(JSON str)}}]; tool
+    rows carry tool_call_id + content = JSON {output, exit_code, error}.
     """
     if not session_id:
         return None
-    path = HERMES_HOME / "sessions" / f"session_{session_id}.json"
+    import sqlite3
+    db = HERMES_HOME / "state.db"
+    if not db.exists():
+        return None
     try:
-        data = json.loads(path.read_text())
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
     except Exception:
         return None
-    msgs = data.get("messages") or []
-    # First index tool results by the call id they answer.
+    try:
+        rows = con.execute(
+            "SELECT role, content, tool_call_id, tool_calls FROM messages "
+            "WHERE session_id=? ORDER BY timestamp, id", (session_id,)).fetchall()
+    except Exception:
+        con.close()
+        return None
+    finally:
+        pass
+    # Index tool results by the call id they answer.
     results = {}
-    for m in msgs:
-        if m.get("role") == "tool":
-            cid = m.get("tool_call_id")
-            content = m.get("content")
-            out, code = "", None
-            if isinstance(content, dict):
-                out = content.get("output", "")
-                code = content.get("exit_code")
-            elif isinstance(content, str):
-                out = content
-                try:
-                    j = json.loads(content)
-                    if isinstance(j, dict):
-                        out = j.get("output", out)
-                        code = j.get("exit_code", code)
-                except Exception:
-                    pass
-            results[cid] = {"out": out or "", "exit": code}
-    # Then walk assistant tool_calls in order, keeping terminal calls.
-    calls = []
-    for m in msgs:
-        if m.get("role") != "assistant":
+    for role, content, tcid, _tcs in rows:
+        if role != "tool":
             continue
-        for tc in (m.get("tool_calls") or []):
+        out, code = "", None
+        try:
+            j = json.loads(content) if isinstance(content, str) else content
+            if isinstance(j, dict):
+                out = j.get("output", "") or ""
+                code = j.get("exit_code")
+            else:
+                out = str(content)
+        except Exception:
+            out = content or ""
+        results[tcid] = {"out": out, "exit": code}
+    # Walk assistant tool_calls in order, keeping terminal calls.
+    calls = []
+    for role, _content, _tcid, tcs in rows:
+        if role != "assistant" or not tcs:
+            continue
+        try:
+            arr = json.loads(tcs) if isinstance(tcs, str) else tcs
+        except Exception:
+            continue
+        for tc in (arr or []):
             fn = tc.get("function") or {}
             if fn.get("name") != "terminal":
                 continue
@@ -193,6 +205,7 @@ def read_session_transcript(session_id, expected_slug):
                     cmd = args
             res = results.get(tc.get("id") or tc.get("call_id"), {"out": "", "exit": None})
             calls.append({"cmd": cmd or "", "out": res["out"], "exit": res["exit"]})
+    con.close()
     return calls
 
 
@@ -904,8 +917,11 @@ def main():
                 res["api_calls"] = u.get("api_calls")
             ok, why = score(c, res, args.allow_reasoning)
             pt = res.get("prompt_tokens")
-            if pt is not None and pt > args.max_prompt_tokens:
-                ok, why = False, f"prompt>{args.max_prompt_tokens}({pt})"
+            # Per-case cap override: install cases legitimately need more context
+            # (tool schemas + catalog list output ~10.3K) than read-only cases.
+            cap = c.get("max_prompt_tokens", args.max_prompt_tokens)
+            if pt is not None and pt > cap:
+                ok, why = False, f"prompt>{cap}({pt})"
             if args.budget and res.get("latency", 0) > args.budget:
                 ok, why = False, "over-budget"
             # Per-case cleanup for install cases: remove containers created during

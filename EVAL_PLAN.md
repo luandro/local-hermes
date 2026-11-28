@@ -526,3 +526,25 @@ python3 eval/run_eval.py --mode agent --install-eval \
 `session_id` (per oneshot.py) and the session file is `session_<session_id>.json` with
 assistant `tool_calls` + `role=tool` results — if a real run shows a different shape, adjust
 `read_session_transcript`.
+
+## Iter 24 — senior-planned fan-out: corpus + install-eval + overrides + skills (2026-11-28)
+Senior plan by codex gpt-6.2-sol; 4 parallel junior subagents, non-overlapping files, main loop
+committed per-workstream. All pushed.
+- **Corpus (selfhost-catalog 978ac3e):** rewrote harvest_traffic.py -> data/corpus.jsonl +
+  corpus_stats.json (deterministic, SHA-stable; 8 unittests). HONEST result: 37 admitted real
+  turns, safe_readonly=0 (every read-only log request was an eval prompt, excluded). Real PT
+  DevOps signal = 3 install / 1 write / 1 advice; 32 old EN dev/portfolio. N genuinely small,
+  not inflated. 37 truncated eval previews quarantined (ledger gitignored).
+- **Install eval (local-hermes f0fbbf2):** verify_install scorer + 2 agent-only cases
+  (pt_catalog_media->jellyfin:8096, pt_catalog_nginx->nginx:8099). Scores INDEPENDENT evidence
+  (fresh container id + exact bind + recipe image + loopback HTTP 200 + PT reply), enforces
+  transcript list-then-install (no guessed slug / direct docker), --install-eval gated + preflight
+  + per-case cleanup. 23 unittests pass; legacy 17 cases + httpd/telegram paths intact.
+- **Overrides (selfhost-catalog 7116657):** +9 verified recipes (dufs/sftpgo/syncthing/homepage/
+  heimdall/dashy/netdata/blackbox-exporter/pushgateway), all docker-run + curl health-probed on
+  18101-18110, images pinned by version tag. copyparty DROPPED (needs unsupported args). Recipes
+  29->38, entries 1301->1303. research/recipe-verification.md records each.
+- **Skills (selfhost-catalog a580fd3):** docker-cleanup + service-advice skills (PT-BR, on-demand),
+  selfhost-install description narrowed to install-only. All 3 enabled; SOUL unchanged (0 new lines).
+Live install-eval + skill discovery tests run by main loop after fan-out (serialized on the single
+model server).
