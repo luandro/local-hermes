@@ -548,3 +548,23 @@ committed per-workstream. All pushed.
   selfhost-install description narrowed to install-only. All 3 enabled; SOUL unchanged (0 new lines).
 Live install-eval + skill discovery tests run by main loop after fan-out (serialized on the single
 model server).
+
+## Iter 25 — deterministic install approval (gate + propose hook) (2026-11-28)
+Requirement: installs ONLY with human approval. The 1.7B ignored prompt-only "ask first"
+(verified: installed jellyfin without waiting). Senior (codex gpt-6.2-sol) said: don't tighten
+SOUL (model ignores it); make BOTH propose AND gate deterministic. Built `install-approval` plugin
+(~/.hermes/plugins -> repo plugins/install-approval, enabled in config):
+- pre_tool_call hook: BLOCKS real installs (selfhost-install <slug>, docker run, docker compose up)
+  unless /aprovar <slug> was issued for that session (10-min TTL, one-shot, per-session). Read-only
+  forms (--plan/--list/--recommend/--update) pass. Model can't self-approve (only the trusted
+  /aprovar gateway command grants). 14/14 unit tests.
+- pre_llm_call hook (deterministic PROPOSE): a standalone install request is answered with
+  `selfhost-install --plan <slug>` output + "/aprovar <slug>" and blocks the model turn (zero model
+  calls) — the weak 1.7B is bypassed for propose. Resolves slug via explicit name or use-case ->
+  curated recommendation (media->jellyfin, photos->immich). Ambiguous/advice/follow-up fall through.
+  7/7 unit tests. Fail-open.
+- /aprovar <slug> command (trusted gateway context): grants the approval.
+LIVE VERIFIED: "Instala um servidor de mídia" -> deterministic Jellyfin plan + "/aprovar jellyfin",
+NO container, zero model flail. Approval cycle: /aprovar -> install allowed once -> one-shot re-block.
+SOUL install section simplified to one line (senior: don't over-stuff the always-loaded prompt).
+Files: plugins/install-approval/{__init__.py,plugin.yaml}; ~/.hermes/SOUL.md. Commits 97ca291, 942fc43.
