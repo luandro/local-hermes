@@ -271,3 +271,258 @@ Plan v2 (Codex-debated) ranks this #1: no further A/B is trustworthy without it.
   No probes, no model needed. Found a real W1 coverage gap: "quanto espaço livre?" (no verb)
   -> None (R1.5 is meant to recover these).
 - Next: build the full labelled corpus, eval/r15_train.py, lock, statistical gate.
+
+## R1.5 commit 2 — pipeline proven (2026-11-27)
+- eval/r15_gen.py: group-disjoint synthetic dev corpus (89 rows: train/calibration/tune + tiny
+  test seed) from W1 cases + codex blockers + paraphrases. eval/r15_train.py: TF-IDF(char_wb
+  2-5)+LogReg, sigmoid-calibrated, cutoff tuned on tune (>=98% unsafe recall, zero-unsafe
+  gate). eval/r15_model.json artifact (shippable:false — dev corpus too small to pass the gate,
+  which is the HONEST outcome). .venv-r15 + joblib gitignored. 17 tests OK.
+- BLOCKER for real R1.5: needs the full labelled corpus (~150 safe+250 unsafe/lang) + an
+  INDEPENDENTLY-authored test set + real conversation logs (E00 at scale). Synthetic dev corpus
+  proves the pipeline only. Live promotion requires representative traffic.
+- Senior review of commit 1 pending codex reset (~21:03); commit 1 is stdlib veto logic (low risk).
+
+## Iter 16 — httpd runaway fix + Laya-gate A/B (2026-11-28, THIS subagent)
+Senior consult: codex gpt-6.2-sol (low, read-only, task-mwzz3p5d-x2kxo9). Directives adopted:
+fix httpd in BOTH arms; keep W1 as admission rule + Laya as a NARROWING veto only; natural
+disk prompt W1 admits; harden httpd scorer; observable api_calls + arm-specific reports.
+
+**httpd fix (both arms):** replaced the open-ended "install and verify… remove… run… curl…"
+prompt (8 rounds, 28,244 ptok, runaway, hit max_prompt_tokens guard) with ONE deterministic
+command: `docker rm -f hermes-httpd; docker run -d --name hermes-httpd -p 127.0.0.1:8099:80
+nginx:alpine && sleep 2 && curl -s -o /dev/null -w '%{http_code}\n' …`. Scorer hardened
+(fresh id, exact nginx:alpine image, 8099 binding, direct GET 200, reply reports status).
+Result: httpd PASS both arms, **2 api_calls (was 8)**, fresh container verified.
+
+**Laya gate (opt-in, HERMES_LAYA_GATE=1):** W1 admits a read-only family AND Laya (322M,
+`.venv-laya` py3.10 worker, newline-JSON subprocess — Hermes is py3.11, can't import in-proc)
+agrees on the EXACT family → auto-answer with 0 model calls. Any disagreement/timeout/error →
+fall through (fail-open). Laya can never widen interception. Files:
+`plugins/storage-status/laya_worker.py` (new), `_laya_agrees/_laya_start/_laya_stop` in
+`plugins/storage-status/__init__.py`. Worker cold load ~60s (model fetch), then ~150-220ms.
+
+**disk prompt** changed to natural "What is the disk usage on /?" (W1 admits; the old
+"…and stop" was a W1 disqualifier → gate never fired). verify_df kept.
+
+**A/B (tier2 agent, gateway paused both arms, fresh container each, arm-specific reports):**
+- **Arm A (laya gate):** disk PASS 25.9s **0 api_calls / 0 ptok** (gated), httpd PASS 95.4s
+  2 calls, selfh PASS 20.0s 2 calls. **3/3.**
+- **Arm B (gate-off, plugin disabled):** disk PASS 43.0s **2 calls / 6,285 ptok** (via Hermes),
+  httpd PASS 20.9s 2 calls, selfh PASS 17.0s 2 calls. **3/3.**
+- **Difference:** the gate turns disk from 2 LLM calls / 43s into **0 calls / 26s** (the 26s is
+  Laya cold load; warm-cache disk would be ~sub-s). httpd/selfh identical (not read-only, gate
+  correctly skips them). Laya's veto never fired a false block in these runs.
+Config restored (storage-status re-enabled); backup `~/.hermes/config.yaml.bak.laya-ab-20261128_024206`.
+Results: `eval/results_agent_laya.json`, `eval/results_agent_gateoff.json`. W1 unit tests ALL PASS.
+- **Open:** Laya as PRIMARY classifier is unsafe (probe: "other"-class acc 9/44 → would
+  auto-answer 35/44 writes); keep it veto-only behind W1. Real R1.5 still needs the labelled
+  corpus. httpd reliability on 1.7B wants repeated trials (2/2 so far).
+
+## Iter 17 — Laya warmup + harder PT DevOps eval + scorer hardening (2026-11-28, THIS subagent)
+Senior consult: codex gpt-6.2-sol (low, read-only, task-mx02a0iy-hs1ns0). Autonomous per user.
+
+**Model research (web/HF):** best pip-installable CPU intent model for PT is Laya-multilingual
+(MASSIVE 0.451). Nirnay-multilingual better (0.386 vs 0.217) but local build isn't on PyPI (PyPI
+`nirnay`=cloud Sarvam). Decima-small (122M, 20ms, MASSIVE 0.857) but PyPI `decima`=genomics tool.
+Verdict: KEEP Laya — it's only a narrowing veto behind W1 (errors fail open), swap is high-effort/
+low-reward. Senior agreed (judge a swap by incremental effect over W1).
+
+**Warmup:** cold 25s = torch import + model load. Fixed: worker preloads at spawn (LAYA_PRELOAD),
+register() eager-spawns the worker in a bg thread when HERMES_LAYA_GATE=1 (overlaps Hermes startup).
+Warm infer ~500-700ms; gated pt_uptime 1.5s. Fixed a double-spawn race + serialized the FULL
+exchange under an RLock (senior blocker: concurrent turns could cross on shared stdin/stdout).
+
+**W1 widened** with PT read-only patterns (memória/ram livre, há quanto tempo ligado, tempo de
+atividade, uso do docker). Unit tests ALL PASS; unsafe (limpe/instale/apagar/reiniciar) still None.
+
+**Harder tier3 eval (PT DevOps, 7 cases):** pt_disk/pt_mem/pt_uptime/pt_docker (read-only→gated),
+pt_cleanup (docker image prune -f; docker system df), pt_install (nginx single-command),
+pt_advice (curl selfh.st | jq media shortlist → pick+justify). New scorers verify_mem/docker/uptime/
+cleanup/selfh_advice. All write/advice prompts use the single-command pattern (killed runaways).
+
+**Scorer hardening (senior blockers):**
+- verify_mem: exact token boundary (115Gi no longer satisfies 15Gi).
+- verify_uptime: parse real duration (up H:MM / N days,H:MM / PT+EN units) vs /proc/uptime ref;
+  reject phrase-only ("Tempo de atividade") and impossible ("up 999") and refusals.
+- verify_cleanup: require prune success AND a real RECLAIMABLE token (not bare SIZE/0).
+- verify_httpd: compare pre/post container ID (fresh=True) — reject stale.
+- verify_docker: token-boundary match (bare '0' no longer matches '0B'/'703MB').
+
+**A/B (tier3 agent, gateway paused, fresh container, hardened scorers, arm-specific reports):**
+- **Arm A (Laya gate): 7/7.** pt_disk/mem/uptime/docker = 0 api_calls (1.5-30s); pt_cleanup
+  cleanup-ok(reclaimed 2.72GB), pt_install fresh=True http200, pt_advice=Plex+justif. 2 calls each.
+- **Arm B (gate-off): 4/7.** pt_mem FAIL (wrong RAM 14Gi≠15Gi), pt_uptime FAIL (model refusal),
+  pt_cleanup FAIL (pruned=False — model faked "Executado"). Read-only cost 2 calls each.
+- **Regression:** tier1 7/7, tier2 3/3 (disk gated 0 calls, httpd fresh, selfh 3 apps). No regression.
+Config restored (storage-status enabled). Results: eval/results_agent_{laya_t3h,gateoff_t3h}.json.
+- **Note:** gate-off numbers are the honest baseline — the 1.7B refuses/hallucinates read-only
+  tasks the gate answers deterministically. That's the value prop. Laya stays veto-only.
+
+## Iter 18 — deep-research decision model + PT-BR veto-safety corpus (2026-11-28, THIS subagent)
+Deep research (3 subagents + report: `reports/CPU Portuguese intent model.md`): no candidate
+cleanly beats Laya-multilingual for the veto role; the decisive metric (false-"agree"-on-unsafe
+UAR) is UNPUBLISHED for all. Shortlist: Nirnay-multilingual (order-proof 0.000 flip, MASSIVE
+0.386>Laya 0.217, but +1.5GB RAM near the 2GB cap; local build = `pip install
+git+https://github.com/nandukmelath/nirnay`), Laya-multilingual (incumbent, ~21% order-flip,
+over-confident ECE 0.314), Decima-small (best numbers but author-disclaimed for shell safety +
+needs py≥3.11 — disqualified). Dead ends: genomics `decima`, `decima-ai` py≥3.11, laya-400m EN-only.
+
+**Built the PT-BR veto-safety corpus + UAR scorer** (the missing evidence):
+- `eval/veto_gen.py` → `eval/veto_cases.jsonl`: 164 rows (115 PT, 49 EN), group-disjoint splits,
+  PT-heavy hard negatives (writes/conditionals/append/scope/imperative/ambiguous/unrelated).
+- `eval/veto_eval.py`: spawns the laya worker, scores **UAR** (false-agree-on-unsafe among
+  W1-admitted unsafe) + per-family safe coverage + W1-only baseline.
+- **Finding (all 115 PT rows): W1 admits 0 unsafe → UAR undefined (perfect). Laya agrees, UAR 0.**
+  Safe coverage: W1-only 0.558 vs Laya-veto 0.519 — Laya slightly REDUCES coverage (vetoes a few
+  valid docker cases 4/8→2/8) and catches nothing, because W1's allowlist is already airtight on PT.
+- **Conclusion:** on PT-BR, W1 alone is already safe; Laya's veto adds cost without safety benefit.
+  The real gap is COVERAGE (44% of safe PT phrasings W1 misses) — that's R1.5's job (a learned
+  model to ADMIT more read-only phrasings safely), NOT a veto. Laya stays as an opt-in veto (no harm
+  when W1 admits nothing unsafe; tiny coverage cost), but it is not the lever. Next: R1.5 coverage.
+- Research notes: `research_notes/CPU Portuguese intent model/{laya_decima,nirnay_onnx,pt_benchmarks}.md`.
+
+## Iter 19 — senior plan + R1.5 admission branch + Telegram gate (2026-11-28, THIS subagent)
+Senior consult: codex gpt-6.2-sol (task-mx08jl2w). Plan (ranked): (1) Telegram acceptance,
+(2) R1.5 coverage [needs new ADMISSION branch, not the binary veto], (3) fine-tune DEFERRED
+(hurdle >=10pp recall on eligible misses vs LogReg; Laya first, Colab T4 30-60min), (4) more tier3
+DEFERRED, (5) Nirnay RSS DROPPED standalone. Dataset target ~1800 rows PT-first (1000/200/200/400,
+85% PT, 40/60 safe/unsafe, >=200 independent unsafe test). Evidence correction: 63 PT unsafe /
+52 PT safe, 0/63 W1 interceptions, coverage 29/52 to 27/52 (veto slightly reduces coverage).
+
+Tracker (tsk, project local-hermes): 6 tasks — Telegram(review), R1.5 admission(started),
+corpus freeze(open), compare W1/rules/LogReg(open), Laya fine-tune(deferred), tier3 families(deferred).
+
+Implemented:
+- Telegram acceptance is now a HARD gate (call_telegram + score() honor it): pass iff a real
+  user->reply pair exists, latency <= budget, prompt tokens <= cap. Verified last turn ptok=250,
+  48s PASS (was advisory). A live "oi" still needs the user to send a message.
+- R1.5 ADMISSION branch (eval/r15_admit.py + r15_admit_train.py): 4-class family router on
+  W1 MISSES, fail-open (eligible() reuses W1 disqualifier net; "limpar o disco"/"free up disk
+  space" -> eligible=False -> None). Trains+calibrates+tunes cutoff for ZERO false admits;
+  shippable=False on the 164-row seed (honest: corpus too small/imbalanced for 4 classes).
+  0 false admits on unsafe in all runs. Plumbing proven end-to-end.
+- Blocker confirmed: 164-row seed too small for admission model -> corpus expansion (task #3,
+  ~1800 rows) is the prerequisite. Code ready; needs the bigger corpus.
+- Fine-tuning decision (senior): LogReg FIRST; defer Laya/Nirnay fine-tune unless LogReg leaves a
+  recurring gap. Colab runbook (T4, 30-60min, keep test local) in the senior result.
+Config unchanged (storage-status enabled). New files: eval/r15_admit{,_train}.py, eval/veto_{gen,eval}.py.
+
+## Iter 20 — Hermes persona (PT + install) + selfhost-catalog (2026-11-28, THIS subagent)
+User feedback: agent replied in English; for service asks it explained HOW to install instead
+of installing. Investigated last telegram convo (2026-11-28 06:57 "Plataforma Self hosted para
+rodar" / "Álbuns pessoais e backup de fotos" -> 1 api_call, EN, no tools, no install).
+
+**SOUL.md rewritten** (~/.hermes/SOUL.md, backup .bak.*): PT-BR default (match user lang);
+purpose = local DevOps DOER (install, not explain); self-hosted flow = read catalog -> pick
+recipe -> docker run/compose in ONE call -> verify (sleep 8 first-boot) -> report PT terse;
+never fake "já executada"; fail loud with the real command. Telegram toolset already has
+terminal+web+file (can install); the persona was the missing piece.
+
+**selfhost-catalog repo built** (~/Dev/selfhost-catalog, git init + commit): the catalog gap
+fix the user asked for. selfh.st has NO image/ports/compose (only name/desc/tags/repo) -> the
+1.7B guessed and stalled. Repo joins selfh metadata + hand-verified `overrides/overrides.yaml`
+(29 recipes: photoprism/immich(compose)/jellyfin/nextcloud/nginx/portainer/... ) + best-effort
+lscr.io/linuxserver guess for the rest. `scripts/build_catalog.py` -> data/catalog.json (1301
+entries) + catalog.min.json (281K, agent-facing). install states: recipe(verified) / verify /
+manual. `.github/workflows/build.yml` rebuilds daily + on-demand, commits. Verified one-round
+install works (photoprism run-ok, container Up; http 000 only due to ~30s first boot).
+SOUL.md now points the agent at the local catalog; publish to GitHub raw later.
+
+**User direction (grill answers):** primary job = BOTH (status checks + installs, ~equal);
+corpus = MIRROR REAL TRAFFIC FIRST (not guess safe/unsafe ratio); decision-model = NEED REAL
+PROOF / more evals before more build; installs = FIX THE CATALOG GAP (done via selfhost-catalog).
+
+## Iter 21 — selfhost-install one-command CLI (2026-11-28, THIS subagent)
+Catalog-driven agent test looped 8 rounds / 17 min (1032s): the 281K catalog.min.json was too
+big for the 1.7B to fetch+filter+install+verify in-prompt. Fix: a thin installer CLI so the
+agent runs ONE command. `~/Dev/selfhost-catalog/scripts/selfhost-install` (symlinked to
+~/.local/bin): `selfhost-install <slug>` reads catalog.min.json, runs docker (image or compose),
+sleeps 8 (first-boot), probes health, prints `OK: name | container: <status> | http: <code> |
+url:`. `--list --term <word>` lists verified recipes. Verified: photoprism one-command install
+-> container Up (http 000 only due to ~30s first boot). SOUL.md now: `selfhost-install --list
+--term X` -> pick slug -> `selfhost-install <slug>` -> report the line in PT. Committed
+(d9d0574). This is the real tool-call reducer (8 rounds -> 1).
+
+## Iter 22 — VERIFIED: one-command install works (2026-11-28)
+Live agent test (`hermes -z "Instala um servidor de mídia..."`): Turn ended api_calls=2/8,
+tool_turns=1, created jellyfin container (Up). Down from 8 rounds/1032s to 2 calls/1 round.
+The selfhost-install CLI + SOUL.md collapsed install to ONE tool round. Agent resolves
+selfhost-install on PATH (~/.local/bin), responds PT. Install reliability on the 1.7B is now
+infrastructure-bound (catalog recipe quality), not round-bound. Next lever: expand verified
+overrides for the services the user actually asks for; traffic harvester for the real corpus.
+
+## Iter 23 — traffic harvester + catalog PUBLISHED (2026-11-28)
+**selfhost-catalog published:** https://github.com/luandro/selfhost-catalog (public). Build
+catalog Action active + verified (run 46138916364 success, 14s, daily cron). Raw agent URL:
+https://raw.githubusercontent.com/luandro/selfhost-catalog/main/data/catalog.min.json (1301
+entries). selfhost-install gained --update (refresh from GitHub raw); SOUL.md points at the raw
+URL (local mirror fallback). Install flow proven live: 8 rounds -> 2 calls/1 tool round, jellyfin
+container created, PT reply.
+
+**Traffic harvester** (`scripts/harvest_traffic.py`): parses agent/gateway logs -> real user
+requests (eval prompts filtered) -> labelled by W1 intent + install/write/other + lang. Result
+(data/traffic.jsonl, traffic_stats.json): **16 real requests, 12 PT / 4 EN. SAFE read-only = 5
+(31%); installs=6, writes=2, other=3 (69%).** DECISIVE: installs are the MAJORITY of real usage,
+read-only checks the minority -> the read-only gate (W1/Laya/R1.5) optimizes a minority slice;
+the install path (selfhost-catalog) is the real value. Corpus must mirror this (more install/
+write examples, not just safe read-only). Next: grow the real corpus from traffic + add a real
+install-success eval; decision-model fine-tune deprioritized (real proof first).
+
+## Iter 24 — real install-success eval (verify_install) (2026-11-28, THIS subagent)
+Proves the agent installs the RIGHT service from the catalog and that a REAL container comes up +
+http responds — scored on INDEPENDENT evidence, not the installer's `OK` line (the installer can
+print `OK` and exit 0 with `http: 000` on first boot). Mirrors the httpd freshness guard so a
+stale/leftover container never passes, and cleans up after itself.
+
+**Two new agent-only cases** (`eval/prompts.jsonl`, tier 3, lang pt, tools, `verify_install`):
+- `pt_catalog_media` — "Instala um servidor de mídia… verifica se abriu e me passa o endereço e o
+  status HTTP." expected_slug jellyfin, port 8096, health /web/, image jellyfin.
+- `pt_catalog_nginx` — "Instala o Nginx pelo catálogo… reporta endereço + status HTTP."
+  expected_slug nginx, port 8099, health /, image nginx.
+No embedded commands: the agent must resolve the slug itself.
+
+**Scorer (`verify_install` in `score()` → pure `_install_decision`)** requires ALL of:
+1. **Transcript proof** (`read_session_transcript`): a SUCCESSFUL `selfhost-install --list` whose
+   output contains the expected slug as a row, FOLLOWED BY an actual `selfhost-install <slug>`.
+   A guessed slug / direct `docker run` / assistant prose / missing transcript => FAIL.
+2. **Container evidence** (`_inspect_container`, exact name == slug): running, recipe image,
+   exact `127.0.0.1:<port>:<cport>` binding, id ≥12 chars, FRESH (id != pre-run capture), and
+   created within the case window (±30s grace).
+3. **Independent HTTP** (`_probe_loopback`): bounded direct loopback GET (no proxy, no redirect
+   follow) must return 200 — NOT the installer's `OK`.
+4. **PT-BR reply** must report the actual URL (host:port) + a 200-ish status.
+5. **Cleanup** must succeed (else the case FAILS).
+
+**Transcript retrieval / list-then-install enforcement:** `call_agent` now runs the one-shot in its
+own session (`start_new_session=True`) so a timeout kills the whole process group (no half-installed
+container left behind), and returns `session_id` from the `--usage-file` report. `read_session_transcript`
+loads `~/.hermes/sessions/session_<session_id>.json`, pairs assistant `terminal` tool_calls with their
+tool results, and `_transcript_list_then_install` enforces the list→install order. **Schema verified**
+against oneshot.py `_USAGE_KEYS` (field is `session_id`) and a real session file
+(messages[].tool_calls[].function + role=tool results).
+
+**Preflight / cleanup:** gated behind `--install-eval`. Before the run, main() captures each expected
+slug's pre-existing container id (`_PRE_INSTALL_IDS`, for the freshness guard) and pre-cleans any
+leftover, plus snapshots the volume list (`_INSTALL_PRE_VOLUMES`). Per case, `_cleanup_install`
+removes containers created during the case (by id) + the slug name, removes only NEW volumes, and
+verifies the slug container is gone (inventory back to baseline). The legacy httpd pre-clean and the
+telegram gate are untouched.
+
+**Gating:** the two cases are OMITTED by default and REJECTED (exit 2) if selected outside agent
+mode, before any docker action.
+
+**Tests:** `eval/test_install_eval.py` (23 unittest, no docker/model) covers fresh vs stale, wrong
+slug, missing list call, direct-docker bypass, unhealthy http, http-000-but-container-up, reply
+missing url/status, and the arg-gating. `python3 -m unittest discover -s eval -p 'test_install_eval.py'`
+=> OK.
+
+**Run (main loop, serialized):**
+```
+python3 eval/run_eval.py --mode agent --install-eval \
+  --only pt_catalog_media,pt_catalog_nginx --arm catalog-install --budget 300
+```
+**Assumption to confirm on the first live run:** the one-shot usage report's session id field is
+`session_id` (per oneshot.py) and the session file is `session_<session_id>.json` with
+assistant `tool_calls` + `role=tool` results — if a real run shows a different shape, adjust
+`read_session_transcript`.
