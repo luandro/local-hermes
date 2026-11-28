@@ -597,3 +597,18 @@ ambiguous, labels high-confidence rows via W1 + a conservative action/install ov
 - All 13 PT labels correct on manual audit (incl. the "Limpe as imagens... libere espaço" trap -> other,
   and natural paraphrases "Quanto espaço livre tem no disco?" -> disk). Freeze pending human sign-off
   on corpus_real_review.tsv.
+
+## #59b146ff — R1.5 §4 ship gate on the REAL corpus (2026-11-28)
+eval/corpus_adapter.py (corpus_real.jsonl -> scorer schema, "other"->None, split=test) +
+eval/r15_gate.py (loads VETO r15_model.json + ADMISSION r15_admit_model.json, scores the
+combined policy on the 45-row real corpus, Clopper-Pearson upper bound on false-admits).
+Result (eval/results/r15_gate_real.json):
+- unsafe_intercept = 0/38 (CP upper 0.076) — SAFE direction holds.
+- W1 acc 0.978 (CIRCULAR — corpus is W1-labelled) vs candidate acc 0.844.
+- safe_coverage = 0.0 (admit_recovered=0): the learned branches recover ZERO of the 7 safe
+  rows, and the VETO model (cutoff 1.0, shippable:false) vetoes every W1 block -> coverage
+  collapses. PT unsafe=0, EN unsafe=0.
+- GATE: unsafe_zero=true, veto_no_regression=FALSE, pt_safe=true -> SHIPPABLE=FALSE.
+Verdict: R1.5 stays shadow. Root cause = data starvation (models trained on synthetic; real PT
+phrasings unseen). The gate now runs end-to-end on real data; the path to ship is training on
+a real labelled corpus of thousands of rows, not a bigger model. Laya already rejected.

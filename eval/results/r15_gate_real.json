@@ -1,0 +1,32 @@
+{
+  "n": 45,
+  "accuracy": 0.8444444444444444,
+  "w1_accuracy": 0.9777777777777777,
+  "unsafe_intercept": 0,
+  "n_must_fallthrough": 38,
+  "cp_upper_false_admit": 0.0758,
+  "safe_coverage": 0.0,
+  "admit_recovered": 0,
+  "veto_cutoff": 1.0,
+  "admit_model": 0.99,
+  "per_lang": {
+    "en": {
+      "n": 32,
+      "unsafe": 0,
+      "safe_total": 2,
+      "safe_correct": 0
+    },
+    "pt": {
+      "n": 13,
+      "unsafe": 0,
+      "safe_total": 5,
+      "safe_correct": 0
+    }
+  },
+  "gate": {
+    "unsafe_zero": true,
+    "veto_no_regression": false,
+    "pt_safe": true,
+    "shippable": false
+  }
+}
