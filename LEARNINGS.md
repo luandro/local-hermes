@@ -507,3 +507,35 @@ within-run A/B directions are trustworthy** (large effect sizes, single model lo
   'Mem:'+all size-like, docker SIZE-column, uptime 3 numeric loads). Threat model: fixed probe
   commands (not user-controlled) — residual malformed-output risk is a wrong-but-harmless
   status line, not injection. Live e2e still pending reboot (swap wall).
+
+## Iter 25 lessons — Hermes operational topology + deterministic gating (2026-11-28)
+- **PROFILE TRAP (cost hours):** `hermes -z` WITHOUT `-p <profile>` does NOT use the profile the
+  Telegram bot uses. The Telegram bot ran the `coder` profile (an English "Orchestrator" persona
+  that ignores SOUL.md) while all DevOps-doer/PT-BR edits went to `~/.hermes/SOUL.md` = the
+  `default` profile. Symptom: bot answered English, ignored install/advice rules. Fix: moved
+  Telegram to `default` (stop coder gateway; default gateway owns the single bot token). ALWAYS
+  test the SAME profile the surface uses: `hermes -p default -z "..."` for the Telegram bot.
+- **DETERMINISTIC > PROMPT for the 1.7B:** the model ignored BOTH the advice/install distinction
+  AND a prompt-only "ask before installing" rule (installed jellyfin without waiting, then wrote
+  a self-contradictory reply). Enforcement MUST be code. Built `install-approval` plugin:
+  pre_tool_call blocks real installs unless `/aprovar <slug>` (trusted gateway cmd, model can't
+  self-approve, 10-min TTL, one-shot, per-session); pre_llm_call deterministically answers install
+  requests with `selfhost-install --plan` + "/aprovar" (zero model calls, bypasses the weak model).
+  Senior (codex): don't tighten SOUL — the model ignores it; make propose AND gate deterministic.
+- **pre_tool_call / pre_llm_call hook contracts (verified in hermes-agent source):**
+  pre_tool_call(tool_name, args, session_id, ...) -> {"action":"block","message":...} to refuse a
+  tool (tool never runs) or None to allow. pre_llm_call(**kwargs: user_message, session_id,
+  is_first_turn, ...) -> {"action":"block","message":...} to answer before inference (storage-status
+  uses this). register_command(name, handler, desc) runs in TRUSTED gateway context (real inbound
+  msg only) — handler gets session_id/session_key/platform. This is how /aprovar is unspoofable.
+- **state.db is the transcript source, NOT session_<id>.json:** the eval's read_session_transcript
+  must query ~/.hermes/state.db `messages` table (role/content/tool_call_id/tool_calls[JSON]/
+  tool_name/timestamp), not a JSON file (those don't exist). tool_calls JSON:
+  [{id,call_id,function:{name,arguments(JSON str)}}]; tool result content = JSON {output,exit_code}.
+- **ruamel.yaml is stricter than PyYAML:** Hermes config loader (pm/plugins_state via ruamel rt)
+  REJECTS duplicate keys that yaml.safe_load tolerates. The omh-tui profile broke with 3 dup keys
+  (memory.provider, skills.external_dirs, plugins.enabled) + 2-space orphan first-keys. "could not
+  parse plugin selection" = a dup `enabled:` in plugins. Fix dups + reindent orphans to 4-space;
+  verify with `venv/bin/python -c "from ruamel.yaml import YAML; YAML(typ='rt').load(open(...))"`.
+- **safe_dump strips comments:** editing ~/.hermes/config.yaml with yaml.safe_dump loses comments and
+  can reset plugins.enabled — prefer a surgical edit or re-verify plugins.enabled after any rewrite.
