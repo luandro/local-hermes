@@ -161,5 +161,42 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(n, 1)  # harvest row deduped against frozen seed
 
 
+    def test_rebootstrap_frozen_rows_not_exportable(self):
+        # finding #1: frozen seed rows must be dedup-only, never auto-approved/exportable
+        frozen = self.tmp / "frozen.jsonl"
+        frozen.write_text(json.dumps({"id": "real-x", "text": "Quanto espaço livre tem no disco?",
+                                      "lang": "pt", "expected_route": "disk"}) + "\n")
+        L.FROZEN = frozen
+        L.cmd_rebootstrap(type("A", (), {"reset_cursor": True})())
+        con = sqlite3.connect(str(self.ledger)); con.row_factory = sqlite3.Row
+        st = con.execute("SELECT status FROM candidates").fetchone()["status"]
+        con.close()
+        self.assertEqual(st, "frozen")  # NOT 'approved'
+        # export must refuse (no approved rows)
+        with self.assertRaises(SystemExit):
+            L.cmd_export(type("A", (), {"out": str(self.tmp / "v.jsonl")})())
+
+    def test_export_marks_only_written_ids(self):
+        # finding #2: a row approved AFTER the select snapshot must not be marked exported
+        _make_state_db(self.state, [
+            (1, "user", "Quanto espaço livre tem no disco?", "cli", 1.0),
+            (2, "user", "Quanta memória RAM está livre?", "cli", 2.0),
+        ])
+        self._harvest()
+        con = sqlite3.connect(str(self.ledger)); con.row_factory = sqlite3.Row
+        ids = [r["id"] for r in con.execute("SELECT id FROM candidates ORDER BY id")]
+        con.close()
+        # approve only the first, export, then approve the second -> second must stay approved
+        L.cmd_approve(type("A", (), {"id": ids[0], "route": "disk", "reviewer": "h", "rationale": ""})())
+        out = self.tmp / "v1.jsonl"
+        L.cmd_export(type("A", (), {"out": str(out)})())
+        L.cmd_approve(type("A", (), {"id": ids[1], "route": "memory", "reviewer": "h", "rationale": ""})())
+        con = sqlite3.connect(str(self.ledger)); con.row_factory = sqlite3.Row
+        rows = {r["id"]: r["status"] for r in con.execute("SELECT id,status FROM candidates")}
+        con.close()
+        self.assertEqual(rows[ids[0]], "exported")
+        self.assertEqual(rows[ids[1]], "approved")  # not wrongly exported
+
+
 if __name__ == "__main__":
     unittest.main()

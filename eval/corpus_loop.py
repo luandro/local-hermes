@@ -332,9 +332,11 @@ def cmd_export(args) -> int:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
-        # mark exported (does not delete; ledger is the audit trail)
+        # mark exported by the EXACT ids written (NOT by status): a row approved
+        # AFTER the SELECT snapshot must not be marked exported without being in the file.
         con.execute("UPDATE candidates SET status='exported', dataset_version=? "
-                    "WHERE status='approved'", (out.name,))
+                    "WHERE id IN (%s)" % ",".join("?" * len(rows)),
+                    [out.name, *[r["id"] for r in rows]])
         con.commit()
         print(f"exported {len(rows)} approved rows -> {out}")
     finally:
@@ -355,10 +357,12 @@ def cmd_rebootstrap(args) -> int:
                 r = json.loads(line)
                 norm = _HC._norm(r["text"])
                 red = _HC._norm(_HC._redact(r["text"]))
+                # status='frozen' = dedup seed ONLY. Frozen rows are W1-circular
+                # (not independently human-approved) and must NEVER be exportable.
                 con.execute(
                     "INSERT OR IGNORE INTO candidates"
                     "(id,text,lang,norm_hash,redact_hash,proposal,reason,first_seen,status,"
-                    "approved_route,reviewer) VALUES(?,?,?,?,?,?,'frozen-seed',?,'approved',?,'seed')",
+                    "approved_route,reviewer) VALUES(?,?,?,?,?,?,'frozen-seed',?,'frozen',?,'seed')",
                     (r["id"], r["text"], r["lang"],
                      hashlib.sha1(norm.encode()).hexdigest(),
                      hashlib.sha1(red.encode()).hexdigest(),

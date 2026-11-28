@@ -612,3 +612,14 @@ Result (eval/results/r15_gate_real.json):
 Verdict: R1.5 stays shadow. Root cause = data starvation (models trained on synthetic; real PT
 phrasings unseen). The gate now runs end-to-end on real data; the path to ship is training on
 a real labelled corpus of thousands of rows, not a bigger model. Laya already rejected.
+
+## Ongoing harvest+label loop (2026-11-28, codex plan d1fab6b)
+Built per codex senior plan (research/senior-plan-harvest-loop-2026-11-28.md): eval/corpus_loop.py
+grows a labelled corpus from real state.db usage. Private SQLite ledger (~/.local/share/hermes-corpus,
+outside git) = high-water cursor + candidate queue + approvals + dedup index. Incremental read-only
+scan (mode=ro, paged by monotonic id, pinned ceiling, atomic page commit, resumable). W1 only PROPOSES;
+SAFETY INVARIANT: auto path cannot promote a label or write the frozen corpus — a safe label needs
+explicit human approve; export refuses frozen target, atomic temp+rename, other->None. Subcommands:
+harvest/stats/approve/reject/export/rebootstrap. 7 stdlib tests (full suite 47 pass). Real dry-run:
+queued 186 candidates read-only, cursor paged, 45 frozen preserved. systemd oneshot template
+(Nice=19, idle IO, 300s timeout) left DISABLED for human to enable. Codex review pending.

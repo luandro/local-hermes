@@ -41,3 +41,16 @@ Run §4 manually when there is both a frozen candidate model and a meaningful in
 
 
 Resume in Codex: codex resume 01a22469-0b88-7ec0-8550-f95e1ca19a3f
+
+## REVIEW (codex gpt-6.2-sol, 2026-11-28) — NO-SHIP until 2 blockers fixed
+Codex adversarially traced harvest->export->rebootstrap. Found 2 approval-bypass BLOCKERS
+(both fixed in d1fab6b follow-up; 9 tests now, full suite 49 pass):
+1. **Rebootstrap seeded frozen rows as status='approved'** -> they were exportable without the
+   human gate, even though frozen rows are W1-circular (not independent gold). FIX: seed as a
+   distinct status='frozen' (dedup-only, NEVER exportable). Verified: approved_total=0 after
+   rebootstrap; export refuses with no approved rows.
+2. **Export marked rows exported by status, not by written ids** -> a row approved AFTER the
+   SELECT snapshot would be marked 'exported' without being in the file. FIX: mark only the
+   exact ids written (WHERE id IN (...)). Regression test added.
+Note: codex review process hung after capturing findings (~25min, log static); findings were
+recovered from the captured message + log and verified against the code before fixing.
