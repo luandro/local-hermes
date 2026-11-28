@@ -1,0 +1,20 @@
+[Unit]
+Description=Hermes real-traffic corpus harvest (incremental, read-only)
+Documentation=file://%h/Dev/AI/local-hermes/eval/CORPUS_LOOP.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Low priority: this box is CPU-only and swap-thrashes under load.
+Nice=19
+IOSchedulingClass=idle
+# Bounded runtime; a stuck run is stopped, never left detached.
+TimeoutStartSec=300
+# %h = the user's home (systemd specifier) -> portable, no hardcoded path.
+WorkingDirectory=%h/Dev/AI/local-hermes
+# Read-only transcript access is enforced in code (sqlite mode=ro). The ledger
+# lives OUTSIDE the checkout (default ~/.local/share/hermes-corpus/ledger.db).
+ExecStart=/usr/bin/env python3 %h/Dev/AI/local-hermes/eval/corpus_loop.py harvest --max-pages 50 --page-size 500
+
+[Install]
+WantedBy=multi-user.target

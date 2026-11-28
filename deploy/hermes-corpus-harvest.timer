@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily trigger for Hermes real-traffic corpus harvest
+Documentation=file://%h/Dev/AI/local-hermes/eval/CORPUS_LOOP.md
+
+[Timer]
+# Daily at 04:17 local. Catch up after missed runs (no burst of catch-up).
+OnCalendar=*-*-* 04:17:00
+Persistent=true
+RandomizedDelaySec=600
+Unit=hermes-corpus-harvest.service
+
+[Install]
+WantedBy=timers.target
