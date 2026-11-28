@@ -47,3 +47,15 @@ NOT report W1 accuracy here as if it were independent. The corpus's real value i
 python3 eval/harvest_corpus.py --review   # writes corpus_real.jsonl + review TSV
 ```
 Frozen once a human audits `corpus_real_review.tsv` and the labels are signed off.
+
+## Audit + freeze (2026-11-28)
+Reviewed by GLM-5.4 (two independent runs, agreeing) + human pass. Both runs flagged
+exactly one wrong label; all other 44 correct.
+- **Row `real-c1465838e6`** corrected `other` -> **`disk`** (`label_reason: audit-override`):
+  "Check disk usage on this machine: run df -h / ..." is a read-only query; W1 fullmatch
+  missed "on this machine" and action-override caught "run". This is the first non-circular
+  (independent-gold) row — W1 itself mislabels it.
+- Borderline row left as `other` (GLM concurrence): "largest file under ~/models ... Use the
+  terminal tool" needs `find`, not a fixed probe.
+- Corpus keeps BOTH languages (PT-BR 13 + EN 32) so fine-tuning can target PT-BR while
+  retaining EN. Status: **FROZEN** pending final human sign-off.

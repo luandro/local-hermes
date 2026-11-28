@@ -1,4 +1,5 @@
 lang	route	reason	text
+en	disk	audit-override	Check disk usage on this machine: run df -h / and report the Use% for the root filesystem.
 en	disk	w1:disk	What is the disk usage on /?
 en	other	action-override	double check these issues, if agree its relevant, dispatch one agent per issue to fix it, and have a perfect SPEC; then review again;
 en	other	action-override	make sure you check every raised issue before passing it to implement, but yes, continue this loop until you and forge with glm-5.1 are satisfied
@@ -28,7 +29,6 @@ en	other	action-override	great is worked. The "Import Data" button should be ins
 en	other	action-override	dispatch several parallel forgecode glm-5.1 agent to verify all tasks in TASKS.md are complete; if confirmed delete it, if still pending, list pending
 en	other	action-override	Fix the import file input not mounting in ArchiveBrowser, then fix the test, verify it passes.
 en	other	action-override	Add missing unit tests for T4 edit/delete dialogs, T7 stale-ID fallback, T8 stat rendering
-en	other	action-override	Check disk usage on this machine: run df -h / and report the Use% for the root filesystem.
 en	other	action-override	Find the largest regular file anywhere under ~/models, then report its size in human-readable form. Use the terminal tool.
 en	other	action-override	Run exactly this one command and report its output: which selfhost-install
 pt	disk	w1:disk	Quanto espaço livre tem no disco?

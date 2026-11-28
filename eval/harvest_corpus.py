@@ -65,6 +65,15 @@ _PT_WORDS = re.compile(
     r"espaço|espaco|fotos|filmes|ligado|quanto|quanta|como|faca|faça)\b", re.I)
 FAMILIES = ("disk", "memory", "status", "docker")
 
+# Independent-gold overrides applied AFTER auto-labelling (human/GLM audit).
+# Keyed by row id; value is the corrected route. Non-circular corrections that
+# make the corpus independent of W1 on those rows.
+_OVERRIDES = {
+    # GLM-5.4 + human audit 2026-11-28: read-only `df -h /` query; W1 fullmatch
+    # missed "on this machine", action-override caught "run". Gold = disk.
+    "real-c1465838e6": "disk",
+}
+
 
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
@@ -137,8 +146,11 @@ def main() -> int:
         if label is None:
             dropped["ambiguous"] += 1
             continue
+        rid = "real-" + hashlib.sha1(key.encode()).hexdigest()[:10]
+        if rid in _OVERRIDES:
+            label, reason = _OVERRIDES[rid], "audit-override"
         kept.append({
-            "id": "real-" + hashlib.sha1(key.encode()).hexdigest()[:10],
+            "id": rid,
             "text": _redact(text),
             "lang": "pt" if _is_pt(text) else "en",
             "expected_route": label,
