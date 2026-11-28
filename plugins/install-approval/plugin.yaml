@@ -1,0 +1,8 @@
+name: install-approval
+version: 0.1.0
+description: "Deterministic gate: blocks real installs (selfhost-install <slug>, docker run, docker compose up) unless a human granted approval for that session+slug via /aprovar <slug>. Read-only forms (--plan/--list/--recommend/--update) always pass. The model cannot self-approve — only the trusted /aprovar gateway command records an approval. Approval TTL 10 min, per-session, per-slug."
+author: "local-hermes"
+provides_hooks:
+  - pre_tool_call
+provides_commands:
+  - aprovar
