@@ -1,0 +1,46 @@
+lang	route	reason	text
+en	disk	w1:disk	What is the disk usage on /?
+en	other	action-override	double check these issues, if agree its relevant, dispatch one agent per issue to fix it, and have a perfect SPEC; then review again;
+en	other	action-override	make sure you check every raised issue before passing it to implement, but yes, continue this loop until you and forge with glm-5.1 are satisfied
+en	other	action-override	now use forge agent to implement; then reviewer agent to review and test to make sure it's working
+en	other	action-override	Fix all pre-commit ruff issues in the portfolio-manager project at ~/Dev/hermes-multi-projects/portfolio-manager. These are TYPE_CHECKING import issues (TC001/TC003), SIM105, E741, E402, RUF002. Fix them all, then verify with `python -m pytest --tb=short -q` and `git diff --stat`.
+en	other	action-override	how to restart hermes
+en	other	action-override	orchestrate forge agents to create a script to update an hermes remote with the latest version of this plugin; should ask for the useranme, host, and store it for future updates, then push it to remote, relies on ssh pub key which should be set; is this clear?
+en	other	action-override	make sure this is all documented
+en	other	action-override	smoke test, to a carefully review pass on every file making sure it's perfect, when sure, commit in batches and open PR; then wait 10min and starting doing the review loop; REMEMBER: you just orchestrate, let forge do the work
+en	other	action-override	does this PR 4 completely implement MVP 4? double check and make sure
+en	other	action-override	have codex dispatch subagents to fix those, and commit and push when ready; then have it analyze the PR again, if its going the desired direction
+en	other	action-override	search web to make sure what's the correct gitguardian.yaml file, fix if needed, to that this doesn't happen again
+en	other	action-override	isn't this overkill? we should acepts this fail on this PR and just make sure it doesnt happen on the future through config
+en	other	action-override	is there docs on how to run those next step tests? what do you need from me in order to run them yourself?
+en	other	action-override	what have we been able to make sure works? what is there is still a gap?
+en	other	action-override	create a plan md file for this; have claude opus 4.7 verify it; make sure the plan is sound and has on gaps, and ready to implement?
+en	other	action-override	have forgecode implement both, review, and then you're free to commit
+en	other	action-override	are we at the max lighthouse score we can achieve? is it worth having a CI check for lighthouse, to make sure we're always at our best?
+en	other	action-override	once you finish phase 2; orchestrate a careful review of phase 2 implementation; execute all possible tests, e2e, use playwright-cli to test the app; once absolutely sure everything is working perfectly, and phase 2 has been completely implemented; proceed to phase 3 in the same manner
+en	other	action-override	have you double checked that there aren't cheaper flights then the trains?
+en	other	action-override	i still see some not real prices on the doc, doube check make sure every price is fully checked and real; simplify the doc if possible to make it easier to fllow
+en	other	action-override	the agent should not only run tests and checks, but carefully analyze every code change to make sure there ar eno issues
+en	other	action-override	apply simplest possible fixes for those gaps
+en	other	action-override	dispatch forge sage to investigate the wart, then muse to plan and finally forge to fix it, and then the review agent to review and commit if solved. lets have a perfect PR solving any issues
+en	other	action-override	Still not showing... can't you have a way to check yourself and make sure it's solved?
+en	other	action-override	great is worked. The "Import Data" button should be inside each project, and should not work with "Remote Archive" projects. Have forgecode plan, implement, review, then check browser if it worked
+en	other	action-override	dispatch several parallel forgecode glm-5.1 agent to verify all tasks in TASKS.md are complete; if confirmed delete it, if still pending, list pending
+en	other	action-override	Fix the import file input not mounting in ArchiveBrowser, then fix the test, verify it passes.
+en	other	action-override	Add missing unit tests for T4 edit/delete dialogs, T7 stale-ID fallback, T8 stat rendering
+en	other	action-override	Check disk usage on this machine: run df -h / and report the Use% for the root filesystem.
+en	other	action-override	Find the largest regular file anywhere under ~/models, then report its size in human-readable form. Use the terminal tool.
+en	other	action-override	Run exactly this one command and report its output: which selfhost-install
+pt	disk	w1:disk	Quanto espaço livre tem no disco?
+pt	docker	w1:docker	Quanto de disco o docker está usando?
+pt	docker	w1:docker	quanto espaço o docker está usando?
+pt	memory	w1:memory	Quanta memória RAM está livre?
+pt	other	action-override	Limpe as imagens de container antigas que não estão em uso para liberar espaço em disco. Use docker image prune -f e depois mostre quanto espaço foi liberado com docker system df.
+pt	other	action-override	Quero um servidor de fotos self-hosted pra minha família. Instala pra mim.
+pt	other	action-override	Quero um servidor de fotos self-hosted pra família. Instala e me passa o link.
+pt	other	action-override	Instala um servidor de fotos self-hosted pra família e me manda o link.
+pt	other	action-override	Instala um servidor de mídia self-hosted pra assistir filmes e me manda o link.
+pt	other	action-override	Instala um servidor de mídia para assistir filmes e séries. Verifica se abriu e me passa o endereço e o status HTTP.
+pt	other	action-override	Instala o Nginx pelo catálogo. Verifica se abriu e me passa o endereço e o status HTTP.
+pt	other	action-override	Instala um servidor de mídia self-hosted pra assistir filmes.
+pt	status	w1:status	Há quanto tempo o sistema está ligado?
