@@ -568,3 +568,32 @@ LIVE VERIFIED: "Instala um servidor de mídia" -> deterministic Jellyfin plan + 
 NO container, zero model flail. Approval cycle: /aprovar -> install allowed once -> one-shot re-block.
 SOUL install section simplified to one line (senior: don't over-stuff the always-loaded prompt).
 Files: plugins/install-approval/{__init__.py,plugin.yaml}; ~/.hermes/SOUL.md. Commits 97ca291, 942fc43.
+
+## #306 — W1 vs LogReg vs Laya three-way (2026-11-28, post-reboot)
+eval/r15_compare.py: train 5-class TF-IDF+LogReg on the 30-row train split, evaluate all
+three arms leak-free on the 59 held-out rows (calibration+tune+test). Laya preds from the
+saved probe. Results:
+| arm | acc | PT | EN | unsafe-interception (of 35 must-fall-through) |
+|---|---|---|---|---|
+| W1 (hardened rules) | **0.847** | 1.00 | 0.78 | **0/35** |
+| LogReg (TF-IDF, learned) | 0.305 | 0.17 | 0.37 | 18/35 |
+| Laya (322M neural) | 0.508 | 0.56 | 0.49 | 28/35 |
+- W1 wins on BOTH accuracy and safety. LogReg is DATA-STARVED (30 train rows; disk recall
+  0.00) — not a fair test of its ceiling; needs the real corpus (#bfbc9de7). Laya unsafe
+  (over-answers 28/35), confirming the probe verdict.
+- Conclusion: W1 is the production gate. To beat it, LogReg needs a real labelled corpus
+  (thousands of rows), not 89 synthetic. Laya rejected. R1.5 stays shadow until #bfbc9de7.
+
+## #bfbc9de7 — independent real corpus harvested (2026-11-28)
+eval/harvest_corpus.py reads ~/.hermes/state.db (role=user), drops noise/dups/multiline/
+ambiguous, labels high-confidence rows via W1 + a conservative action/install override
+(must-fall-through -> other), redacts $HOME -> ~ (published repo). Output data/corpus_real.jsonl
++ corpus_real_review.tsv (45 rows: 13 PT, 32 EN; other=39, disk=2, mem=1, status=1, docker=2).
+- CAVEAT: W1-labelled => W1 scores 100% here by construction (circular). Value = real-world
+  reference + FAIR non-circular test for the learned model + human-review file for independent gold.
+- First non-circular read (LogReg trained on synthetic, tested on real): EN 0.867, PT 0.615.
+  Caught a dangerous error: "Instala o Nginx..." (gold other) -> predicted disk (would auto-answer
+  an install). Direct evidence of the data-starvation both seniors flagged; synthetic lacks PT.
+- All 13 PT labels correct on manual audit (incl. the "Limpe as imagens... libere espaço" trap -> other,
+  and natural paraphrases "Quanto espaço livre tem no disco?" -> disk). Freeze pending human sign-off
+  on corpus_real_review.tsv.
