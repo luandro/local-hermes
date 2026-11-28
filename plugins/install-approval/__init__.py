@@ -26,13 +26,21 @@ TTL 10 min. Fail-CLOSED: any error blocks the install (safer than leaking an ins
 """
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 _APPROVAL_TTL_S = 600.0  # 10 minutes
 # (session_id, slug) -> expiry epoch seconds
 _APPROVALS: dict[tuple[str, str], float] = {}
+
+# Catalog + installer locations (repo checkout; the installer is symlinked to ~/.local/bin).
+_CATALOG = Path.home() / "Dev" / "selfhost-catalog" / "data" / "catalog.min.json"
+_INSTALLER = Path.home() / ".local" / "bin" / "selfhost-install"
+_KNOWN_SLUGS: set[str] = set()  # lazily filled from the catalog on first use
 
 # selfhost-install subcommands that are READ-ONLY (never gated).
 _INSTALLER_READONLY = ("--plan", "--list", "--recommend", "--update", "-h", "--help")
@@ -155,8 +163,117 @@ def _handle_aprovar(raw_args: str, **kwargs: Any) -> Optional[str]:
             f"Peça ao agente para executar agora.")
 
 
+# --- deterministic PROPOSE step (pre_llm_call) -----------------------------------
+# The 1.7B is too weak to reliably run `--plan` then stop (it flails into tool_search /
+# filesystem exploration). So we make the PROPOSE deterministic too: on a standalone
+# install request, answer with the plan + approval instruction and block the model turn
+# (zero model calls), exactly like the storage-status read-only hook. The real install is
+# still gated by pre_tool_call + /aprovar. Fail-open on anything ambiguous.
+
+_INSTALL_VERBS = ("instala", "instale", "instalar", "monta", "monte", "montar",
+                  "sobe", "subir", "deploy", "quero rodar", "rode", "colocar pra rodar")
+# use-case keyword -> catalog use-case for --recommend (to resolve a slug deterministically)
+_USECASE_HINTS = (
+    (("filme", "série", "serie", "mídia", "midia", "media", "movie", "video"), "media"),
+    (("foto", "photo", "imagem", "galeria", "album", "álbum"), "photos"),
+    (("arquivo", "file", "nuvem", "cloud", "drive"), "files"),
+    (("dashboard", "painel", "home", "início", "inicio"), "dashboard"),
+    (("monitor", "métrica", "metric", "uptime", "netdata"), "monitoring"),
+    (("senha", "password", "vaultwarden", "bitwarden"), "passwords"),
+)
+
+
+def _looks_like_install(msg: str) -> bool:
+    low = msg.lower()
+    return any(v in low for v in _INSTALL_VERBS)
+
+
+def _resolve_slug(msg: str) -> Optional[str]:
+    """Resolve a single catalog slug from the request, or None if ambiguous.
+
+    Preference: an explicit known slug named in the text; else a use-case hint that maps
+    to exactly one curated pick. Ambiguous (0 or >1) -> None (fall through to the model)."""
+    low = msg.lower()
+    # explicit slug mentioned?
+    known = _KNOWN_SLUGS or _known_slugs()
+    named = [s for s in known if re.search(rf"\b{re.escape(s)}\b", low)]
+    if len(named) == 1:
+        return named[0]
+    # use-case hint -> curated top pick
+    for kws, uc in _USECASE_HINTS:
+        if any(k in low for k in kws):
+            pick = _recommend_top(uc)
+            if pick:
+                return pick
+    return None
+
+
+def _known_slugs() -> set[str]:
+    try:
+        data = json.loads(_CATALOG.read_text())
+        return {e["slug"] for e in data.get("entries", []) if e.get("install") == "recipe"}
+    except Exception:
+        return set()
+
+
+def _recommend_top(use_case: str) -> Optional[str]:
+    try:
+        data = json.loads(_CATALOG.read_text())
+        picks = data.get("recommendations", {}).get(use_case) or []
+        if picks and isinstance(picks[0], dict) and picks[0].get("slug"):
+            return picks[0]["slug"]
+    except Exception:
+        pass
+    return None
+
+
+def _run_plan(slug: str) -> Optional[str]:
+    """Run `selfhost-install --plan <slug>` with fixed argv (no shell), 20s timeout."""
+    exe = _INSTALLER
+    if not exe.exists():
+        return None
+    try:
+        r = subprocess.run([str(exe), "--plan", slug], capture_output=True, text=True,
+                           timeout=20)
+        out = (r.stdout or "").strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _on_pre_llm_call(**kwargs: Any) -> dict:
+    """Deterministically PROPOSE a plan for a standalone install request (zero model calls).
+
+    Returns {"action":"block","message": <plan + /aprovar>} to answer directly, or {} to
+    fall through (ambiguous / not an install / already approved / planner failed)."""
+    try:
+        msg = kwargs.get("user_message") or ""
+        if not isinstance(msg, str) or not msg.strip():
+            return {}
+        if not kwargs.get("is_first_turn", False):
+            return {}  # don't hijack follow-ups
+        if not _looks_like_install(msg):
+            return {}
+        slug = _resolve_slug(msg)
+        if not slug:
+            return {}  # ambiguous -> let the model/advice path handle it
+        sid = kwargs.get("session_id") or ""
+        # Already approved? Fall through WITHOUT consuming, so the tool-gated path runs.
+        if sid and _is_approved(sid, slug):
+            return {}
+        plan = _run_plan(slug)
+        if not plan:
+            return {"action": "block",
+                    "message": f"Não consegui gerar o plano de '{slug}'. Tente outro serviço ou peça 'recomenda'."}
+        return {"action": "block",
+                "message": plan + f"\n\nPara aprovar, envie: /aprovar {slug}"}
+    except Exception as exc:
+        return {}
+
+
 def register(ctx) -> None:
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
+    ctx.register_hook("pre_llm_call", _on_pre_llm_call)
     try:
         ctx.register_command("aprovar", handler=_handle_aprovar,
                              description="Aprovar uma instalação (selfhost-install <slug>) nesta sessão.")
