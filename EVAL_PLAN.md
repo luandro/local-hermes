@@ -632,3 +632,12 @@ other (reviewer=human-bulk), exported atomically to data/corpus_v1_approved.json
 all expected_route=null, en 201 / pt 7, scorer-ready with split). Ledger: 208 exported + 45
 frozen. HONEST: this grows only the `other` class; the safe-class data-starvation that blocks
 R1.5 is NOT relieved by this batch — it needs months of real usage to accumulate clean probes.
+
+## Corpus loop timer ENABLED (2026-11-29)
+Verified systemd user path: manual dry-run 0.24s / 16MB RSS (no swap risk), linger=yes. Installed
+deploy/hermes-corpus-harvest.{service,timer} to ~/.config/systemd/user, daemon-reload, enable --now.
+Timer active (waiting); next trigger daily ~04:26, then every 24h. Test-fired the service via
+systemd: exit 0/SUCCESS, read-only, caught up (cursor 25406/25407). The loop now accumulates real
+traffic automatically; safe-class probes (disk/mem/status/docker) will be queued as they appear.
+Review backlog via `python3 eval/corpus_loop.py stats`; approve/reject; export versioned; re-run §4
+gate once safe-class volume grows. To pause: `systemctl --user disable --now hermes-corpus-harvest.timer`.
