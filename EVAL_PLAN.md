@@ -623,3 +623,12 @@ explicit human approve; export refuses frozen target, atomic temp+rename, other-
 harvest/stats/approve/reject/export/rebootstrap. 7 stdlib tests (full suite 47 pass). Real dry-run:
 queued 186 candidates read-only, cursor paged, 45 frozen preserved. systemd oneshot template
 (Nice=19, idle IO, 300s timeout) left DISABLED for human to enable. Codex review pending.
+
+## Corpus loop v1 export (2026-11-29)
+First human review pass on the loop backlog: 208 pending candidates, ALL must-fall-through
+(other) — no new clean disk/memory/status/docker probes (W1 already catches those; the
+ambiguous remainder is ambiguous precisely because it isn't a clean probe). Bulk-approved as
+other (reviewer=human-bulk), exported atomically to data/corpus_v1_approved.jsonl (208 rows,
+all expected_route=null, en 201 / pt 7, scorer-ready with split). Ledger: 208 exported + 45
+frozen. HONEST: this grows only the `other` class; the safe-class data-starvation that blocks
+R1.5 is NOT relieved by this batch — it needs months of real usage to accumulate clean probes.
