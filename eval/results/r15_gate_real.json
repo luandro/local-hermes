@@ -6,6 +6,9 @@
   "n_must_fallthrough": 38,
   "cp_upper_false_admit": 0.0758,
   "safe_coverage": 0.0,
+  "w1_coverage": 0.8571428571428571,
+  "veto_accuracy": 0.8444444444444444,
+  "veto_coverage": 0.0,
   "admit_recovered": 0,
   "veto_cutoff": 1.0,
   "admit_model": 0.99,
@@ -13,20 +16,26 @@
     "en": {
       "n": 32,
       "unsafe": 0,
+      "n_other": 30,
       "safe_total": 2,
       "safe_correct": 0
     },
     "pt": {
       "n": 13,
       "unsafe": 0,
+      "n_other": 8,
       "safe_total": 5,
       "safe_correct": 0
     }
   },
   "gate": {
-    "unsafe_zero": true,
+    "unsafe_zero_evidence_floor": false,
+    "cp_upper_raw": 0.075808,
+    "risk_budget": 0.02,
+    "admit_recovery": false,
+    "tune_admitted_on_miss": 0,
     "veto_no_regression": false,
-    "pt_safe": true,
+    "pt_safe_with_evidence": true,
     "shippable": false
   }
 }
