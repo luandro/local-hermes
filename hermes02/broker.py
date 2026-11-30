@@ -129,19 +129,21 @@ class Broker:
 
     # --- step 1: propose (model may trigger; broker freezes) ------------------
     def propose(self, raw_request: dict, resolve_manifest: Callable[[str, str], dict],
-                render: Callable[[FrozenAction], str]) -> PendingAction:
+                render: Callable[[PendingAction], str]) -> PendingAction:
         req = parse_request(raw_request)            # B1: positive admission, or raise
         frozen = freeze(req, resolve_manifest)      # B3: trusted resolve + content hash
         action_id = "act_" + uuid.uuid4().hex[:16]
-        import copy as _copy
-        # render from a snapshot copy: the renderer cannot mutate the manifest that
-        # gets persisted/hashed (codex re-review B3 residual).
-        render_snapshot = FrozenAction(kind=frozen.kind, slug=frozen.slug,
-                                       manifest=_copy.deepcopy(frozen.manifest),
+        created = time.time()
+        # render from a deep-copy snapshot so the renderer cannot mutate the manifest
+        # that gets persisted/hashed (codex re-review B3 residual).
+        frozen_snapshot = FrozenAction(kind=frozen.kind, slug=frozen.slug,
+                                       manifest=__import__("copy").deepcopy(frozen.manifest),
                                        action_hash=frozen.action_hash,
                                        executor_version=frozen.executor_version)
+        display = render(PendingAction(action_id=action_id, request=req,
+                                       frozen=frozen_snapshot, created_at=created, display=""))
         pa = PendingAction(action_id=action_id, request=req, frozen=frozen,
-                           created_at=time.time(), display=render(render_snapshot))
+                           created_at=created, display=display)
         with self._locked():
             data = self._read()
             data["pending"][action_id] = {
@@ -267,7 +269,7 @@ if __name__ == "__main__":
                             "network": "bridge", "user": "1000", "capabilities": [],
                             "security": [], "entrypoint": "/init", "env_refs": [],
                             "replace": None}
-    render = lambda fz: f"Instalar {fz.slug}: {fz.manifest}"
+    render = lambda pa: f"Instalar {pa.frozen.slug}: {pa.frozen.manifest}"
     owner = Provenance("owner1", "chat1", "bot1", "default", "sess1", fresh_native=True)
 
     pa = b.propose({"kind": "selfhost-install", "params": {"slug": "jellyfin"}}, resolve, render)

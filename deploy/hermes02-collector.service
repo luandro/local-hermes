@@ -1,0 +1,25 @@
+[Unit]
+Description=Hermes HERMES-02 audit collector (append-only registrar owner)
+Documentation=file://%h/Dev/AI/local-hermes/DEPLOY.md
+After=network-online.target
+
+[Service]
+Type=simple
+# separate collector identity: sole owner of the audit log
+User=hermes-collector
+Group=hermes-collector
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/hermes02/audit
+PrivateTmp=yes
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/bin/env python3 %h/Dev/AI/local-hermes/hermes02/run_collector.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# install.sh — ONE-COMMAND full setup of the local Hermes system on a fresh machine.
+#
+# Installs and wires EVERYTHING:
+#   1. System deps + llama.cpp (native CPU) + GGUF models + local STT + Hermes config
+#      (delegates to ./setup.sh — the proven, adaptive base).
+#   2. HERMES-02 action-safety layer: non-root service users, rootless Docker for the
+#      dispatcher, the broker/registrar state dirs, and the deploy units (worker /
+#      broker-dispatcher / collector) + the daily corpus-harvest timer.
+#   3. Enables the install-approval / HERMES-02 adapter in the Hermes profile.
+#
+# Trust model: SINGLE BOT (the existing Telegram gateway is the signer).
+# Idempotent: re-running is safe. CPU-only friendly (Nice/idle I/O on units).
+#
+# Usage:  ./install.sh            # full setup
+#         ./install.sh --base-only # only step 1 (llama + models + hermes), no HERMES-02
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+BASE_ONLY=0; [ "${1:-}" = "--base-only" ] && BASE_ONLY=1
+
+log(){ printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn(){ printf '\033[1;33m[warn]\033[0m %s\n' "$*"; }
+die(){ printf '\033[1;31m[err]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ---------- step 1: base (llama.cpp + models + STT + Hermes) ----------
+base_setup(){
+  log "step 1/3: base setup (llama.cpp, models, STT, Hermes config)"
+  bash "$DIR/setup.sh"
+}
+
+# ---------- step 2: HERMES-02 users + rootless Docker ----------
+hermes02_users(){
+  log "step 2/3: HERMES-02 service users + rootless Docker"
+  for u in hermes-worker hermes-dispatch hermes-collector; do
+    if id "$u" >/dev/null 2>&1; then log "user $u exists"; else
+      $SUDO useradd --system --no-create-home --shell /usr/sbin/nologin "$u"
+      log "created user $u"
+    fi
+  done
+  # subordinate uid/gid for rootless Docker (dispatcher)
+  if ! grep -q "^hermes-dispatch:200000" /etc/subuid 2>/dev/null; then
+    $SUDO usermod --add-subuids 200000-299999 --add-subgids 200000-299999 hermes-dispatch
+    log "added subordinate uid/gid for hermes-dispatch"
+  fi
+  # rootless Docker prerequisites
+  if ! dpkg -s uidmap >/dev/null 2>&1; then
+    log "installing rootless Docker prerequisites (uidmap, dbus, slirp4netns)"
+    $SUDO apt-get update -y && $SUDO apt-get install -y uidmap dbus-user-session slirp4netns
+  fi
+  # linger so the dispatcher's rootless daemon survives logout
+  $SUDO loginctl enable-linger hermes-dispatch 2>/dev/null || warn "enable-linger failed (run manually)"
+  log "users + rootless prerequisites ready"
+}
+
+# ---------- step 2b: state dirs + deploy units ----------
+hermes02_deploy(){
+  log "step 2/3b: HERMES-02 state dirs + deploy units"
+  $SUDO install -d -m 0700 -o hermes-dispatch -g hermes-dispatch /var/lib/hermes02
+  # broker + registrar state owned by their collectors (dispatcher writes via the API)
+  $SUDO install -d -m 0700 -o hermes-collector -g hermes-collector /var/lib/hermes02/audit
+  # deploy units (worker sandbox, broker-dispatcher, collector, corpus timer)
+  $SUDO install -m 0644 "$DIR/deploy/hermes02-dispatcher.service"  /etc/systemd/system/ 2>/dev/null || true
+  $SUDO install -m 0644 "$DIR/deploy/hermes02-collector.service"   /etc/systemd/system/ 2>/dev/null || true
+  $SUDO install -m 0644 "$DIR/deploy/hermes-corpus-harvest.service" /etc/systemd/system/ 2>/dev/null || true
+  $SUDO install -m 0644 "$DIR/deploy/hermes-corpus-harvest.timer"   /etc/systemd/system/ 2>/dev/null || true
+  $SUDO systemctl daemon-reload
+  log "deploy units installed (enable after rootless Docker is verified)"
+}
+
+# ---------- step 3: enable adapter in Hermes profile ----------
+enable_adapter(){
+  log "step 3/3: enable HERMES-02 adapter in Hermes config"
+  local CFG="$HOME/.hermes/config.yaml"
+  [ -f "$CFG" ] || { warn "no $CFG; add 'hermes02.adapter' to plugins.enabled manually"; return; }
+  cp "$CFG" "$CFG.bak.hermes02-$(date +%Y%m%d_%H%M%S)"
+  HERMES_CFG="$CFG" python3 - <<'PY'
+import os
+try:
+    import yaml
+except Exception:
+    print("[warn] PyYAML missing; enable plugins.enabled += ['hermes02.adapter'] manually"); raise SystemExit(0)
+p=os.environ["HERMES_CFG"]; c=yaml.safe_load(open(p)) or {}
+en=c.setdefault("plugins",{}).setdefault("enabled",[])
+if "hermes02.adapter" not in en:
+    en.append("hermes02.adapter")
+# single-bot: the gateway is the signer (owner/chat set from verified config at deploy)
+yaml.safe_dump(c, open(p,"w"), sort_keys=False, allow_unicode=True)
+print("[ok] enabled hermes02.adapter in", p)
+PY
+}
+
+log "local-hermes full install (single-bot trust model)"
+base_setup
+if [ "$BASE_ONLY" -eq 1 ]; then log "base-only done"; exit 0; fi
+hermes02_users
+hermes02_deploy
+enable_adapter
+cat <<'EOF'
+
+== install complete ==
+Next steps (require the operator):
+  1. As hermes-dispatch, initialize rootless Docker:
+       sudo -iu hermes-dispatch  (or: machinectl shell hermes-dispatch@)
+       dockerd-rootless-setuptool.sh install
+       docker context ls        # confirm the rootless socket
+  2. Set OWNER_ID / CHAT_ID / BOT_ID in hermes02/adapter.py from VERIFIED config,
+     then: sudo systemctl enable --now hermes02-collector hermes02-dispatcher
+  3. Rotate the provider credential previously exposed in ~/.hermes/config.yaml.
+  4. Test-bot install + attack traces before enabling live execution (see DEPLOY.md).
+EOF

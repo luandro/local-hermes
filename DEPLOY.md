@@ -1,0 +1,70 @@
+# DEPLOY.md — full local Hermes system (Hermes + Docker + local LLM + HERMES-02)
+
+One command on a fresh machine:
+```bash
+./install.sh
+```
+This installs and wires the WHOLE system. Trust model: **single bot** (the existing
+Telegram gateway is the signer). CPU-only friendly.
+
+## What install.sh does
+1. **Base** (delegates to `setup.sh`): system deps, builds `llama.cpp` (native CPU), downloads
+   the LFM3-1.7B + merged LoRA GGUF, sets up local STT (Parakeet pt-BR), wires
+   `~/.hermes/config.yaml` to the local server.
+2. **HERMES-02 users + rootless Docker**: creates `hermes-worker` / `hermes-dispatch` /
+   `hermes-collector` system users, subordinate UID/GID for rootless Docker, rootless
+   prerequisites (uidmap, dbus, slirp4netns), linger for the dispatcher.
+3. **State + deploy units**: `/var/lib/hermes02` (dispatcher) + `/var/lib/hermes02/audit`
+   (collector), installs the systemd units, daemon-reload.
+4. **Enable adapter**: adds `hermes02.adapter` to the Hermes `plugins.enabled`.
+
+`./install.sh --base-only` stops after step 1 (no users/Docker/units).
+
+## Architecture (HERMES-02 action-safety)
+```
+ model (UNTRUSTED) ──propose──▶ broker ──approve(/aprovar <id>)──▶ dispatcher ──execute──▶ rootless Docker
+                                   │  (hash-bound, single-use)        (non-root uid)         (capability owner)
+                                   └──append──▶ registrar (append-only, hash-chained, collector uid)
+```
+- **actions.py** — typed request + closed versioned manifest + full-coverage SHA-256. Positive
+  allowlist (only `selfhost-install`); rejects injection/compound/unknown (B1).
+- **broker.py** — atomic single-use claim (fcntl lock), configured owner/chat provenance (B2),
+  durable hash+target, target holds (B4).
+- **dispatcher.py** — executes ONLY a broker-claimed frozen action via the injected Executor;
+  crash reconciliation from broker spent records; holds block further mutation.
+- **registrar.py** — locked, append-only, hash-chained tamper-evident audit.
+- **docker_executor.py** — the capability owner; runs the frozen manifest against rootless
+  Docker, idempotent on `runtime_label` (container `rt_<action_id>`).
+- **adapter.py** — wires Hermes hooks to the broker (single-bot).
+
+## Operator steps after install.sh (require root / owner)
+1. **Initialize rootless Docker** as the dispatcher:
+   ```bash
+   sudo machinectl shell hermes-dispatch@
+   dockerd-rootless-setuptool.sh install
+   docker context ls          # confirm the rootless socket
+   # put DOCKER_HOST=unix:///run/user/<uid>/docker.sock in /etc/hermes02/dispatcher.env
+   ```
+2. **Set the signer identity** in `hermes02/adapter.py` from VERIFIED config: `OWNER_ID`,
+   `CHAT_ID`, `BOT_ID`. Empty ⇒ approval disabled (fail-closed).
+3. **Enable the units** (after the test-bot install passes):
+   ```bash
+   sudo systemctl enable --now hermes02-collector hermes02-dispatcher
+   ```
+4. **Rotate** the provider credential previously exposed in `~/.hermes/config.yaml`.
+5. **Verify before go-live**: test-bot install of one curated service + the 3 attack traces
+   (web-page injection, model self-approve, owner tricked into `/aprovar`) + restart replay +
+   collector outage. Then the owner authorizes live execution.
+
+## Security notes
+- A **rootful** Docker socket is root-equivalent — the dispatcher MUST use rootless Docker.
+- The model's tools must NOT share the dispatcher's uid/socket (verify from the worker context).
+- The legacy session/slug grant route in `plugins/install-approval` is superseded by the
+  broker; disable it at cutover to avoid two approval paths.
+- Audit chain is local; for collector-tamper evidence, anchor the head externally.
+
+## Verify the core (no root needed)
+```bash
+python3 -m unittest discover -s hermes02 -p 'test_*.py'   # 36 tests
+./serve.sh &   # then: hermes chat -q "quanto espaço livre tem no disco?"
+```

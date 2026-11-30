@@ -16,7 +16,7 @@ _RESOLVE = lambda k, s: {"version": 1, "image": "img@sha256:abc", "ports": ["809
                          "mounts": [], "network": "bridge", "user": "1000",
                          "capabilities": [], "security": [], "entrypoint": "/init",
                          "env_refs": [], "replace": None}
-_RENDER = lambda fz: f"plano {fz.slug}"
+_RENDER = lambda pa: f"plano {pa.frozen.slug}"
 
 
 def _prov(session="s1"):

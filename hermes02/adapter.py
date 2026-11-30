@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""HERMES-02 — single-bot adapter: wires Hermes plugin hooks to the trusted broker.
+
+Trust model: SINGLE BOT (the existing Telegram gateway is the signer). The owner's fresh
+native /aprovar <action_id> message in the private chat is the approval; the adapter captures
+provenance (owner_id/chat_id/bot_id from the trusted gateway context) and binds it to the
+exact action hash. The model can PROPOSE but never approve.
+
+Flow:
+  pre_llm_call  — on a standalone install request, deterministically PROPOSE (broker.freeze),
+                  show the exact PT effects + action_id, and block the model turn (zero calls).
+  pre_tool_call — a real `selfhost-install <slug>` is refused unless the broker has a CLAIMED
+                  grant for it; the adapter never executes, only the dispatcher does.
+  /aprovar <action_id> — trusted gateway command: capture provenance, broker.approve(). The
+                  action_id (not a bare slug) is required, so a bare "slug" cannot approve.
+
+This module is the integration point; it is exercised against a fake ctx in tests. The real
+ctx is supplied by Hermes (register(ctx)).
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from hermes02.actions import AdmissionError
+from hermes02.broker import Broker, BrokerError, Provenance
+from hermes02.registrar import AuditEvent, Registrar
+
+# trusted config: the ONLY owner/chat the broker authorizes (NOT caller-settable)
+BROKER_PATH = Path.home() / ".local" / "share" / "hermes02" / "broker.json"
+REGISTRAR_PATH = Path.home() / ".local" / "share" / "hermes02" / "audit.json"
+OWNER_ID = ""   # set from verified config at deploy; empty => approval disabled (fail-closed)
+CHAT_ID = ""
+BOT_ID = ""
+
+_INSTALL_RE = re.compile(r"^\s*(?:instala|instale|instalar|sobe|deploy|rode|monta)\b.*$", re.I)
+
+
+def _broker() -> Broker:
+    return Broker(BROKER_PATH, owner_id=OWNER_ID, chat_id=CHAT_ID)
+
+
+def _registrar() -> Registrar:
+    return Registrar(REGISTRAR_PATH)
+
+
+def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
+    """Capture provenance from the TRUSTED gateway context (never from model text)."""
+    return Provenance(
+        owner_id=str(ctx_kwargs.get("owner_id") or OWNER_ID),
+        chat_id=str(ctx_kwargs.get("chat_id") or CHAT_ID),
+        bot_id=str(ctx_kwargs.get("bot_id") or BOT_ID),
+        profile=str(ctx_kwargs.get("profile") or "default"),
+        session_id=str(ctx_kwargs.get("session_id") or ""),
+        fresh_native=bool(ctx_kwargs.get("fresh_native")),  # set by the native adapter only
+    )
+
+
+def _resolve_manifest(kind: str, slug: str) -> dict:
+    """Trusted resolve: reads the operator-managed catalog OUTSIDE model-writable paths.
+    Returns the CLOSED manifest (actions.validate_manifest enforces the schema)."""
+    # In production this reads the curated recipe + pins the image digest. Here we use the
+    # selfhost-catalog recipe; the operator must ensure the catalog is not model-writable.
+    import json
+    cat = Path.home() / "Dev" / "selfhost-catalog" / "data" / "catalog.min.json"
+    data = json.loads(cat.read_text())
+    entry = next((e for e in data.get("services", data if isinstance(data, list) else [])
+                  if e.get("slug") == slug), None)
+    if not entry:
+        raise AdmissionError(f"unknown slug {slug!r}")
+    return {
+        "version": 1,
+        "image": entry["image"],                 # must include @sha256 digest
+        "ports": entry.get("ports", []),
+        "mounts": entry.get("mounts", []),
+        "network": "bridge",
+        "user": entry.get("user", "1000"),
+        "capabilities": [],
+        "security": [],
+        "entrypoint": entry.get("entrypoint", ""),
+        "env_refs": entry.get("env_refs", []),
+        "replace": {"existing_id": None},        # expect absent unless operator pins
+        "target": entry.get("target", "local"),
+        "recipe_digest": entry.get("digest"),
+    }
+
+
+def _render(pa) -> str:
+    # pa.frozen is a deep-copy snapshot; render from it (cannot mutate persisted state).
+    m = pa.frozen.manifest
+    return (f"Plano de instalação de '{pa.frozen.slug}' (id {pa.action_id}):\n"
+            f"  imagem: {m['image']}\n  portas: {m['ports']}\n  montagens: {m['mounts']}\n"
+            f"  rede: {m['network']}  usuário: {m['user']}\n"
+            f"Para aprovar ESTE plano exato, envie: /aprovar {pa.action_id}")
+
+
+def on_pre_llm_call(**kwargs: Any) -> dict:
+    msg = kwargs.get("user_message") or ""
+    if not _INSTALL_RE.match(msg or ""):
+        return {}
+    m = re.search(r"(?:instala|instale|instalar|sobe|deploy|rode|monta)\s+([a-z0-9_-]+)", msg, re.I)
+    if not m:
+        return {}
+    slug = m.group(1).lower()
+    try:
+        pa = _broker().propose({"kind": "selfhost-install", "params": {"slug": slug}},
+                               _resolve_manifest, _render)
+        _registrar().append(AuditEvent(f"{pa.action_id}:proposal", pa.action_id,
+                                       pa.frozen.action_hash, "proposal",
+                                       {"display": pa.display}))
+    except (AdmissionError, BrokerError):
+        return {}
+    return {"action": "block", "message": pa.display}
+
+
+def on_pre_tool_call(tool_name: str, args: dict, **kwargs: Any) -> Optional[dict]:
+    # The adapter NEVER executes installs; it only blocks and points at the broker/dispatcher.
+    cmd = (args or {}).get("command") or (args or {}).get("cmd") or ""
+    if "selfhost-install" in cmd and "--plan" not in cmd and "--list" not in cmd:
+        return {"action": "block",
+                "message": "Instalações passam pelo despachante não-root. "
+                           "Use /aprovar <id do plano> e o despachante executa."}
+    return None
+
+
+def on_aprovar(raw_args: str, **kwargs: Any) -> str:
+    argv = (raw_args or "").strip().split()
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        return "Uso: /aprovar <action_id>\nAprova o plano exato mostrado (expira em 10 min)."
+    action_id = argv[0]
+    prov = _prov_from_ctx(kwargs)
+    try:
+        _broker().approve(action_id, prov)
+        _registrar().append(AuditEvent(f"{action_id}:approval", action_id,
+                                       _broker()._read()["grants"][action_id]["action_hash"],
+                                       "approval", {"owner": prov.owner_id}))
+    except BrokerError as e:
+        return f"Não aprovei: {e}"
+    return f"Aprovado: {action_id}. O despachante pode executar agora."
+
+
+def register(ctx) -> None:
+    ctx.register_hook("pre_llm_call", on_pre_llm_call)
+    ctx.register_hook("pre_tool_call", on_pre_tool_call)
+    try:
+        ctx.register_command("aprovar", handler=on_aprovar,
+                             description="Aprovar um plano de instalação (selfhost-install) por id.")
+    except Exception:
+        pass

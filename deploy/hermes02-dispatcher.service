@@ -1,0 +1,34 @@
+[Unit]
+Description=Hermes HERMES-02 broker + non-root dispatcher (capability boundary)
+Documentation=file://%h/Dev/AI/local-hermes/DEPLOY.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# dedicated NON-ROOT identity: owns the capability, runs approved actions only
+User=hermes-dispatch
+Group=hermes-dispatch
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# read-only system view; explicit writable state dir only
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/hermes02
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+# CPU-only box: be a good citizen
+Nice=10
+IOSchedulingClass=idle
+# DOCKER_HOST must point at the dispatcher's ROOTLESS socket (set in env file)
+EnvironmentFile=-/etc/hermes02/dispatcher.env
+ExecStart=/usr/bin/env python3 %h/Dev/AI/local-hermes/hermes02/run_dispatcher.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

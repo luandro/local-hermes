@@ -15,7 +15,7 @@ _RESOLVE = lambda k, s: {"version": 1, "image": "img@sha256:abc", "ports": ["809
                          "mounts": ["/srv:/config"], "network": "bridge", "user": "1000",
                          "capabilities": [], "security": [], "entrypoint": "/init",
                          "env_refs": [], "replace": None}
-_RENDER = lambda fz: f"Instalar {fz.slug}: {fz.manifest}"
+_RENDER = lambda pa: f"Instalar {pa.frozen.slug}: {pa.frozen.manifest}"
 
 
 def _owner(session="sess1", fresh=True):
