@@ -112,6 +112,13 @@ class Registrar:
     def events_for(self, action_id: str) -> list[dict]:
         return [e for e in self._read()["events"] if e["body"]["action_id"] == action_id]
 
+    def events_for_kind(self, action_id: str, kind: str) -> list[dict]:
+        return [e for e in self._read()["events"]
+                if e["body"]["action_id"] == action_id and e["body"]["kind"] == kind]
+
+    def events_for_all_kind(self, kind: str) -> list[dict]:
+        return [e for e in self._read()["events"] if e["body"]["kind"] == kind]
+
 
 # --- self-test -----------------------------------------------------------------
 if __name__ == "__main__":

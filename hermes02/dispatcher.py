@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""HERMES-02 — dispatcher: execute ONLY a frozen, owner-approved, single-use action.
+
+Implements the agent-doable core of codex plan step 3. The dispatcher:
+  1. claims the action from the broker (atomic single-use; drift/replay/provenance enforced
+     inside Broker.claim) — this is the ONLY path to execution,
+  2. re-verifies the frozen manifest hash (defense in depth),
+  3. executes via an injected Executor (the real rootless-Docker executor is the OPERATOR
+     handoff — this module never touches Docker directly, so it is testable without root),
+  4. records claim + outcome to the registrar, and reconciles interrupted attempts on restart.
+
+Trust boundary: the dispatcher runs under its own non-root uid in production (systemd
+User=, NoNewPrivileges, dropped caps, rootless Docker — deploy/hermes02-*). The model can
+submit proposals but cannot call claim() (no grant) and cannot reach the executor. The
+Executor is the capability owner; the model's tools must NOT share its socket/identity.
+
+Crash reconciliation: a claim is persisted BEFORE the side effect. On restart, reconcile()
+inspects the registrar + executor runtime labels to classify each claimed-but-unresolved
+action as success / failure / INDETERMINATE (held for operator review) — never a silent retry.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Protocol
+
+from hermes02.actions import FrozenAction, verify_frozen
+from hermes02.broker import Broker, BrokerError, Provenance
+from hermes02.registrar import AuditEvent, Registrar
+
+
+class Executor(Protocol):
+    """The capability owner. Real impl = rootless-Docker (operator). Tests inject a fake."""
+    def execute(self, frozen: FrozenAction, runtime_label: str) -> dict:
+        """Execute the frozen action. Return {'status': 'success'|'failed', 'detail': ...}.
+        Must be idempotent on runtime_label (the dispatcher may reconcile after a crash)."""
+    def status(self, runtime_label: str) -> Optional[str]:
+        """Return 'success'|'failed'|None (unknown) for a runtime_label — used in reconcile."""
+
+
+@dataclass
+class DispatchResult:
+    action_id: str
+    status: str        # success | failed | indeterminate | rejected
+    detail: dict
+
+
+class Dispatcher:
+    def __init__(self, broker: Broker, registrar: Registrar, executor: Executor):
+        self.broker = broker
+        self.registrar = registrar
+        self.executor = executor
+
+    def dispatch(self, action_id: str, claimed_hash: str, prov: Provenance) -> DispatchResult:
+        # 1. atomic single-use claim (drift/replay/provenance/expiry enforced in broker)
+        try:
+            frozen = self.broker.claim(action_id, claimed_hash, prov)
+        except BrokerError as e:
+            self._log_reject(action_id, claimed_hash, f"claim rejected: {e}")
+            return DispatchResult(action_id, "rejected", {"reason": str(e)})
+        # 2. defense in depth: re-verify the frozen hash
+        if not verify_frozen(frozen):
+            self._log_outcome(action_id, frozen.action_hash, "failed",
+                              {"reason": "frozen hash self-check failed"})
+            return DispatchResult(action_id, "failed", {"reason": "hash self-check failed"})
+        # 3. record the claim BEFORE the side effect (durability for reconciliation)
+        runtime_label = "rt_" + action_id
+        self.registrar.append(AuditEvent(
+            event_id=f"{action_id}:claim", action_id=action_id,
+            action_hash=frozen.action_hash, kind="claim",
+            detail={"runtime_label": runtime_label}))
+        # 4. execute via the injected capability owner
+        try:
+            out = self.executor.execute(frozen, runtime_label)
+            status = out.get("status", "failed")
+        except Exception as e:  # executor crash -> indeterminate, reconcile later
+            self._log_outcome(action_id, frozen.action_hash, "indeterminate",
+                              {"reason": f"executor error: {e}", "runtime_label": runtime_label})
+            return DispatchResult(action_id, "indeterminate",
+                                  {"reason": str(e), "runtime_label": runtime_label})
+        self._log_outcome(action_id, frozen.action_hash, status,
+                          {"runtime_label": runtime_label, "detail": out.get("detail", {})})
+        return DispatchResult(action_id, status, out.get("detail", {}))
+
+    def reconcile(self) -> list[DispatchResult]:
+        """On restart: classify every claimed-but-unresolved action. Never retries silently."""
+        results = []
+        for ev in self.registrar.events_for_all_kind("claim"):
+            action_id = ev["body"]["action_id"]
+            rt = ev["body"]["detail"].get("runtime_label")
+            # skip only if a FINAL outcome (success/failed) already recorded;
+            # an indeterminate outcome must be reclassified on reconcile.
+            outcomes = self.registrar.events_for_kind(action_id, "outcome")
+            if any(o["body"]["detail"].get("status") in ("success", "failed") for o in outcomes):
+                continue
+            st = self.executor.status(rt) if rt else None
+            if st in ("success", "failed"):
+                self._log_outcome(action_id, ev["body"]["action_hash"], st,
+                                  {"runtime_label": rt, "reconciled": True})
+                results.append(DispatchResult(action_id, st, {"reconciled": True}))
+            else:
+                # unknown -> hold for operator review, do NOT retry
+                self.registrar.append(AuditEvent(
+                    event_id=f"{action_id}:reconcile", action_id=action_id,
+                    action_hash=ev["body"]["action_hash"], kind="reconcile",
+                    detail={"runtime_label": rt, "decision": "indeterminate-hold"}))
+                results.append(DispatchResult(action_id, "indeterminate",
+                                              {"runtime_label": rt, "held": True}))
+        return results
+
+    # --- registrar helpers ----------------------------------------------------
+    def _log_outcome(self, action_id, h, status, detail):
+        # idempotent per (action,status): a reclassification writes a new event,
+        # a repeat of the same status is a no-op (registrar dedups on event_id).
+        self.registrar.append(AuditEvent(
+            event_id=f"{action_id}:outcome:{status}", action_id=action_id, action_hash=h,
+            kind="outcome", detail={"status": status, **detail}))
+
+    def _log_reject(self, action_id, h, reason):
+        self.registrar.append(AuditEvent(
+            event_id=f"{action_id}:reject", action_id=action_id or "req",
+            action_hash=h, kind="reject", detail={"reason": reason}))
+
+
+# --- self-test with a fake executor --------------------------------------------
+if __name__ == "__main__":
+    import tempfile
+    from hermes02.broker import Broker
+    from hermes02.registrar import Registrar
+
+    class FakeExec:
+        def __init__(self): self.ran = {}
+        def execute(self, frozen, rt):
+            self.ran[rt] = frozen.slug
+            return {"status": "success", "detail": {"image": frozen.manifest["image"]}}
+        def status(self, rt): return "success" if rt in self.ran else None
+
+    d = Path(tempfile.mkdtemp())
+    b = Broker(d / "broker.json"); reg = Registrar(d / "audit.json"); ex = FakeExec()
+    disp = Dispatcher(b, reg, ex)
+    resolve = lambda k, s: {"image": "img@sha256:abc", "ports": ["8096:8096"]}
+    render = lambda fz: f"plano {fz.slug}"
+    prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True)
+
+    pa = b.propose({"kind": "selfhost-install", "params": {"slug": "jellyfin"}}, resolve, render)
+    b.approve(pa.action_id, prov)
+    res = disp.dispatch(pa.action_id, pa.frozen.action_hash, prov)
+    assert res.status == "success" and ex.ran, res
+    # replay -> rejected, no second execution
+    res2 = disp.dispatch(pa.action_id, pa.frozen.action_hash, prov)
+    assert res2.status == "rejected"
+    assert reg.verify_chain()
+    print("dispatcher.py self-test OK; events:", len(reg.events_for(pa.action_id)))
