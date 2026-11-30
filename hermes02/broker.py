@@ -81,8 +81,12 @@ class Broker:
         # by the caller). Empty => no owner configured => approve() always refuses.
         self.owner_id = owner_id
         self.chat_id = chat_id
-        if not self.path.exists():
-            self._write({"version": _STORE_VERSION, "pending": {}, "grants": {}, "spent": {}})
+        # initialize UNDER the lock so a delayed initializer can't overwrite state
+        # another instance already committed (codex re-review B1 residual).
+        with self._locked():
+            if not self.path.exists():
+                self._write({"version": _STORE_VERSION, "pending": {},
+                             "grants": {}, "spent": {}, "holds": {}})
         for f in (self.path, self.lock_path):
             try:
                 os.chmod(f, 0o600)
@@ -113,14 +117,11 @@ class Broker:
                 f.flush(); os.fsync(f.fileno())
             os.replace(tmp, self.path)
             # fsync the parent dir so the rename is durable across crash
+            dfd = os.open(self.path.parent, os.O_RDONLY)
             try:
-                dfd = os.open(self.path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
-            except OSError:
-                pass
+                os.fsync(dfd)   # must be durable before we report success
+            finally:
+                os.close(dfd)
         except Exception:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -132,8 +133,15 @@ class Broker:
         req = parse_request(raw_request)            # B1: positive admission, or raise
         frozen = freeze(req, resolve_manifest)      # B3: trusted resolve + content hash
         action_id = "act_" + uuid.uuid4().hex[:16]
+        import copy as _copy
+        # render from a snapshot copy: the renderer cannot mutate the manifest that
+        # gets persisted/hashed (codex re-review B3 residual).
+        render_snapshot = FrozenAction(kind=frozen.kind, slug=frozen.slug,
+                                       manifest=_copy.deepcopy(frozen.manifest),
+                                       action_hash=frozen.action_hash,
+                                       executor_version=frozen.executor_version)
         pa = PendingAction(action_id=action_id, request=req, frozen=frozen,
-                           created_at=time.time(), display=render(frozen))
+                           created_at=time.time(), display=render(render_snapshot))
         with self._locked():
             data = self._read()
             data["pending"][action_id] = {
@@ -192,8 +200,22 @@ class Broker:
         A claim is persisted here BEFORE the dispatcher runs, so a crash between spend
         and the registrar claim append is still discoverable (codex blocker #4)."""
         return [{"action_id": k, "runtime_label": v.get("runtime_label"),
-                 "claimed_at": v.get("claimed_at")}
+                 "claimed_at": v.get("claimed_at"),
+                 "action_hash": v.get("action_hash"),
+                 "target": v.get("target"), "image": v.get("image")}
                 for k, v in self._read()["spent"].items()]
+
+    def set_hold(self, target: str, reason: str) -> None:
+        """Block further mutations on a target after an indeterminate outcome."""
+        if not target:
+            return
+        with self._locked():
+            data = self._read()
+            data.setdefault("holds", {})[target] = {"reason": reason, "ts": time.time()}
+            self._write(data)
+
+    def is_held(self, target: str) -> bool:
+        return bool(target) and target in self._read().get("holds", {})
 
     # --- step 3: claim (single-use, atomic, drift-checked) --------------------
     def claim(self, action_id: str, claimed_hash: str, prov: Provenance) -> FrozenAction:
@@ -209,6 +231,11 @@ class Broker:
             if (g["owner_id"], g["chat_id"], g["bot_id"], g["profile"], g["session_id"]) != \
                (prov.owner_id, prov.chat_id, prov.bot_id, prov.profile, prov.session_id):
                 raise BrokerError("provenance mismatch (wrong owner/chat/session)")
+            # re-check against CURRENT config: a grant must not survive an owner/chat
+            # reconfiguration (codex re-review B2 residual).
+            if not self.owner_id or not self.chat_id or \
+               prov.owner_id != self.owner_id or prov.chat_id != self.chat_id:
+                raise BrokerError("approval not from the currently configured owner/chat")
             p = data["pending"].get(action_id)
             if not p:
                 raise BrokerError("pending record missing")
@@ -222,7 +249,10 @@ class Broker:
             # atomic single-use spend BEFORE returning (under the lock, so no concurrent
             # claim can read the same unspent grant).
             data["spent"][action_id] = {"claimed_at": time.time(),
-                                        "runtime_label": "rt_" + action_id}
+                                        "runtime_label": "rt_" + action_id,
+                                        "action_hash": frozen.action_hash,
+                                        "target": frozen.manifest.get("target"),
+                                        "image": frozen.manifest.get("image")}
             self._write(data)
         return frozen
 

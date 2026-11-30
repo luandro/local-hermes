@@ -21,6 +21,8 @@ Pure stdlib. The socket wiring (step 6) connects real producers; tests use appen
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -49,12 +51,24 @@ class Registrar:
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock_path = path.with_suffix(path.suffix + ".lock")
         if not self.path.exists():
             self._write({"version": 1, "head": _GENESIS, "events": [], "seen": {}})
+        for f in (self.path, self.lock_path):
+            try:
+                os.chmod(f, 0o600)
+            except OSError:
+                pass
+
+    @contextlib.contextmanager
+    def _locked(self):
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     def _read(self) -> dict:
         return json.loads(self.path.read_text())
@@ -66,29 +80,47 @@ class Registrar:
                 json.dump(data, f, ensure_ascii=False, sort_keys=True)
                 f.flush(); os.fsync(f.fileno())
             os.replace(tmp, self.path)
+            dfd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
         except Exception:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
 
+    def _find(self, data: dict, event_id: str):
+        for e in data["events"]:
+            if e["body"]["event_id"] == event_id:
+                return e
+        return None
+
     def append(self, ev: AuditEvent) -> bool:
-        """Append one event. Returns False if the event_id was already logged (idempotent)."""
+        """Append one event. Returns False if an IDENTICAL event_id was already logged.
+        A conflicting event_id (same id, different payload) raises -> never a silent dup."""
         if ev.kind not in _VALID_EVENTS:
             raise ValueError(f"bad event kind {ev.kind!r}")
-        data = self._read()
-        if ev.event_id in data["seen"]:
-            return False  # idempotent: never double-log
-        prev = data["head"]
-        body = {"event_id": ev.event_id, "action_id": ev.action_id,
-                "action_hash": ev.action_hash, "kind": ev.kind,
-                "detail": ev.detail, "prev": prev, "ts": time.time()}
-        chain = hashlib.sha256(json.dumps(body, sort_keys=True,
-                                          separators=(",", ":"), ensure_ascii=False
-                                          ).encode()).hexdigest()
-        data["events"].append({"seq": len(data["events"]), "body": body, "chain": chain})
-        data["seen"][ev.event_id] = chain
-        data["head"] = chain
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            if ev.event_id in data["seen"]:
+                existing = self._find(data, ev.event_id)
+                if existing and existing["body"]["action_hash"] == ev.action_hash \
+                   and existing["body"]["kind"] == ev.kind \
+                   and existing["body"]["detail"] == ev.detail:
+                    return False
+                raise ValueError(f"conflicting event_id {ev.event_id!r}")
+            prev = data["head"]
+            body = {"event_id": ev.event_id, "action_id": ev.action_id,
+                    "action_hash": ev.action_hash, "kind": ev.kind,
+                    "detail": ev.detail, "prev": prev, "ts": time.time()}
+            chain = hashlib.sha256(json.dumps(body, sort_keys=True,
+                                              separators=(",", ":"), ensure_ascii=False
+                                              ).encode()).hexdigest()
+            data["events"].append({"seq": len(data["events"]), "body": body, "chain": chain})
+            data["seen"][ev.event_id] = chain
+            data["head"] = chain
+            self._write(data)
         return True
 
     def verify_chain(self) -> bool:

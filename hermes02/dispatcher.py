@@ -64,6 +64,11 @@ class Dispatcher:
             self._log_outcome(action_id, frozen.action_hash, "failed",
                               {"reason": "frozen hash self-check failed"})
             return DispatchResult(action_id, "failed", {"reason": "hash self-check failed"})
+        # refuse if the target is on hold (a prior indeterminate outcome)
+        target = frozen.manifest.get("target")
+        if target and self.broker.is_held(target):
+            self._log_reject(action_id, frozen.action_hash, f"target held: {target}")
+            return DispatchResult(action_id, "rejected", {"reason": "target held"})
         # 3. record the claim BEFORE the side effect (durability for reconciliation)
         runtime_label = "rt_" + action_id
         self.registrar.append(AuditEvent(
@@ -74,9 +79,12 @@ class Dispatcher:
         try:
             out = self.executor.execute(frozen, runtime_label)
             status = out.get("status", "failed")
-        except Exception as e:  # executor crash -> indeterminate, reconcile later
+        except Exception as e:  # executor crash -> indeterminate, hold target, reconcile later
+            if target:
+                self.broker.set_hold(target, f"executor error on {action_id}")
             self._log_outcome(action_id, frozen.action_hash, "indeterminate",
-                              {"reason": f"executor error: {e}", "runtime_label": runtime_label})
+                              {"reason": f"executor error: {e}", "runtime_label": runtime_label,
+                               "target": target})
             return DispatchResult(action_id, "indeterminate",
                                   {"reason": str(e), "runtime_label": runtime_label})
         self._log_outcome(action_id, frozen.action_hash, status,
@@ -94,8 +102,9 @@ class Dispatcher:
         for sp in self.broker.spent_actions():
             action_id = sp["action_id"]
             seen.add(action_id)
-            results.append(self._reconcile_one(action_id, sp.get("runtime_label"),
-                                                self._hash_for(action_id)))
+            # prefer the broker-persisted hash (survives a missing registrar claim)
+            h = sp.get("action_hash") or self._hash_for(action_id)
+            results.append(self._reconcile_one(action_id, sp.get("runtime_label"), h))
         # also cover any registrar claim the broker doesn't know (defensive)
         for ev in self.registrar.events_for_all_kind("claim"):
             action_id = ev["body"]["action_id"]
@@ -119,16 +128,29 @@ class Dispatcher:
         outcomes = self.registrar.events_for_kind(action_id, "outcome")
         if any(o["body"]["detail"].get("status") in ("success", "failed") for o in outcomes):
             return DispatchResult(action_id, "resolved", {"already": True})
-        st = self.executor.status(rt) if rt else None
+        try:
+            st = self.executor.status(rt) if rt else None
+        except Exception:
+            st = None   # a status-lookup failure holds THIS target, scan continues
         if st in ("success", "failed"):
             self._log_outcome(action_id, h, st, {"runtime_label": rt, "reconciled": True})
             return DispatchResult(action_id, st, {"reconciled": True})
-        # unknown -> hold for operator review, do NOT retry
+        # unknown -> hold the target (blocks further mutations) + operator review, no retry
+        target = self._target_for(action_id)
+        if target:
+            self.broker.set_hold(target, f"indeterminate after claim {action_id}")
         self.registrar.append(AuditEvent(
             event_id=f"{action_id}:reconcile", action_id=action_id,
             action_hash=h, kind="reconcile",
-            detail={"runtime_label": rt, "decision": "indeterminate-hold"}))
+            detail={"runtime_label": rt, "decision": "indeterminate-hold",
+                    "target": target}))
         return DispatchResult(action_id, "indeterminate", {"runtime_label": rt, "held": True})
+
+    def _target_for(self, action_id: str):
+        for sp in self.broker.spent_actions():
+            if sp["action_id"] == action_id:
+                return sp.get("target")
+        return None
 
     # --- registrar helpers ----------------------------------------------------
     def _log_outcome(self, action_id, h, status, detail):

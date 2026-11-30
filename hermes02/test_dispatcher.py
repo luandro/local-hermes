@@ -108,3 +108,27 @@ class DispatcherTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class HoldTest(unittest.TestCase):
+    def test_indeterminate_holds_target_blocks_next(self):
+        good = {"version": 1, "image": "i@sha256:a", "ports": ["1:1"], "mounts": [],
+                "network": "bridge", "user": "1000", "capabilities": [], "security": [],
+                "entrypoint": "/init", "env_refs": [], "replace": None, "target": "host1"}
+        d = Path(tempfile.mkdtemp())
+        b = Broker(d / "b.json", owner_id="o1", chat_id="c1")
+        reg = Registrar(d / "a.json")
+        prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True)
+        ex = FakeExec(fail=True)
+        disp = Dispatcher(b, reg, ex)
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       lambda k, s: good, lambda fz: "p")
+        b.approve(pa.action_id, prov)
+        r = disp.dispatch(pa.action_id, pa.frozen.action_hash, prov)
+        self.assertEqual(r.status, "indeterminate")
+        self.assertTrue(b.is_held("host1"))   # target held
+        # a SECOND approved action on the same target is refused
+        pa2 = b.propose({"kind": "selfhost-install", "params": {"slug": "y"}},
+                        lambda k, s: good, lambda fz: "p")
+        b.approve(pa2.action_id, prov)
+        r2 = disp.dispatch(pa2.action_id, pa2.frozen.action_hash, prov)
+        self.assertEqual(r2.status, "rejected")   # blocked by hold
