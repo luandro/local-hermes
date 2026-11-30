@@ -198,5 +198,18 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(rows[ids[1]], "approved")  # not wrongly exported
 
 
+    def test_source_identity_stable_across_growth(self):
+        # identity must NOT change on append-only growth (size/mtime change is normal);
+        # it uses dev+inode so the daily timer doesn't false-warn every run.
+        _make_state_db(self.state, [(1, "user", "check disk space", "cli", 1.0)])
+        id1 = L._source_identity()
+        con = sqlite3.connect(str(self.state))
+        con.execute("INSERT INTO messages(id,session_id,role,content,timestamp) "
+                    "VALUES(2,'s','user','check memory','2.0')")
+        con.commit(); con.close()  # file grows -> size+mtime change
+        id2 = L._source_identity()
+        self.assertEqual(id1, id2)  # dev+inode stable
+
+
 if __name__ == "__main__":
     unittest.main()

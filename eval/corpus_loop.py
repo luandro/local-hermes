@@ -109,12 +109,14 @@ def _set_meta(con: sqlite3.Connection, key: str, value: str):
 
 
 def _source_identity() -> str:
-    """Detectable DB identity: path + size + mtime. A same-file rewrite that keeps
-    size+mtime is undetectable, so monotonic ids + append-only remain the guarantee."""
+    """Detectable DB identity: path + device + inode. STABLE across append-only
+    growth (size/mtime change on every insert, which is normal, not a replacement),
+    but CHANGES if the file is replaced/rotated (new inode). Monotonic ids +
+    append-only remain the underlying guarantee; this only catches gross swaps."""
     if not DB.exists():
         return "missing"
     st = DB.stat()
-    return f"{DB}:{st.st_size}:{int(st.st_mtime)}"
+    return f"{DB}:{st.st_dev}:{st.st_ino}"
 
 
 def _max_message_id() -> int:
