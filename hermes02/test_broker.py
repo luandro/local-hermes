@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Tests for hermes02/broker.py — hash-bound single-use approval (HERMES-02 step 2, B3).
+Stdlib only, temp store. Covers the senior review's attack traces at the broker layer.
+
+Run: python3 -m unittest hermes02.test_broker
+"""
+import tempfile
+import unittest
+from pathlib import Path
+
+from hermes02.broker import Broker, BrokerError, Provenance
+from hermes02.actions import AdmissionError
+
+_RESOLVE = lambda k, s: {"image": "img@sha256:abc", "ports": ["8096:8096"],
+                         "mounts": ["/srv:/config"], "replace": None}
+_RENDER = lambda fz: f"Instalar {fz.slug}: {fz.manifest}"
+
+
+def _owner(session="sess1", fresh=True):
+    return Provenance("owner1", "chat1", "bot1", "default", session, fresh_native=fresh)
+
+
+class BrokerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()) / "broker.json"
+        self.b = Broker(self.tmp)
+
+    def _propose(self, slug="jellyfin"):
+        return self.b.propose({"kind": "selfhost-install", "params": {"slug": slug}},
+                              _RESOLVE, _RENDER)
+
+    def test_happy_path_single_use(self):
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner())
+        fz = self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
+        self.assertEqual(fz.slug, "jellyfin")
+        # replay blocked
+        with self.assertRaises(BrokerError):
+            self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
+
+    def test_reject_non_fresh_approval(self):
+        pa = self._propose()
+        with self.assertRaises(BrokerError):
+            self.b.approve(pa.action_id, _owner(fresh=False))
+
+    def test_reject_approve_without_pending(self):
+        with self.assertRaises(BrokerError):
+            self.b.approve("act_nonexistent", _owner())
+
+    def test_reject_claim_without_grant(self):
+        pa = self._propose()
+        with self.assertRaises(BrokerError):
+            self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
+
+    def test_reject_hash_drift(self):
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner())
+        with self.assertRaises(BrokerError):
+            self.b.claim(pa.action_id, "deadbeef", _owner())
+
+    def test_reject_provenance_mismatch(self):
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner())
+        with self.assertRaises(BrokerError):
+            self.b.claim(pa.action_id, pa.frozen.action_hash, _owner(session="OTHER"))
+
+    def test_reject_b1_illegal_request_through_propose(self):
+        # the model cannot smuggle a command/override; propose fails admission
+        for bad in ({"kind": "shell", "params": {"cmd": "rm -rf /"}},
+                    {"kind": "selfhost-install", "params": {"slug": "x;rm"}},
+                    {"kind": "selfhost-install", "params": {"slug": "x", "privileged": True}}):
+            with self.assertRaises(AdmissionError):
+                self.b.propose(bad, _RESOLVE, _RENDER)
+
+    def test_durable_across_restart(self):
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner())
+        # new instance on same file sees the grant; spent persists
+        b2 = Broker(self.tmp)
+        fz = b2.claim(pa.action_id, pa.frozen.action_hash, _owner())
+        self.assertEqual(fz.slug, "jellyfin")
+        b3 = Broker(self.tmp)
+        with self.assertRaises(BrokerError):
+            b3.claim(pa.action_id, pa.frozen.action_hash, _owner())  # spent persisted
+
+
+if __name__ == "__main__":
+    unittest.main()

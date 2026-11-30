@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""HERMES-02 — trusted broker: immutable pending actions + hash-bound single-use approval.
+
+Implements codex plan step 2 and senior blocker B3. The broker is the ONLY component that
+may (a) create a pending action from a typed request, (b) bind an owner approval to that
+exact action hash, and (c) atomically claim it once for execution. The model can SUBMIT a
+proposal but can NEVER mint or claim an approval.
+
+Two-step approval (defeats "owner tricked into /aprovar <slug>"):
+  1. propose(kind, slug, resolve_manifest, provenance) -> PendingAction(action_id, hash, display)
+     The owner is shown the EXACT frozen effects (recipe, image digest, ports, mounts, replace).
+  2. approve(action_id, provenance) -> Grant   [requires a FRESH native owner message that
+     references the action_id AND matches owner_id/chat_id/bot_id; bound to the full hash]
+  3. claim(action_id, action_hash) -> FrozenAction   [single-use, atomic; drift -> rejected]
+
+Provenance is captured at the trusted ingress (Telegram adapter), NOT reconstructed from
+session metadata. A grant is bound to: action_id + full hash + owner_id + chat_id + bot_id +
+profile + session + expiry. The generic local command path cannot satisfy provenance.
+
+Durability: a file-backed store (atomic replace) survives restarts; spent claims persist so a
+replayed/duplicate delivery cannot execute twice. Crash after claim -> outcome is reconciled
+by the dispatcher (later step); the claim is never silently retried.
+
+This module has no Telegram/Docker dependency — it is the pure trust logic, unit-tested in
+isolation. The adapter wiring (step 6) supplies real provenance.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from hermes02.actions import (ActionRequest, AdmissionError, FrozenAction, freeze,
+                              parse_request, verify_frozen)
+
+_APPROVAL_TTL_S = 600.0
+_STORE_VERSION = 1
+
+
+@dataclass(frozen=True)
+class Provenance:
+    """Captured at trusted ingress. The model cannot fabricate these."""
+    owner_id: str
+    chat_id: str
+    bot_id: str
+    profile: str
+    session_id: str
+    fresh_native: bool          # a real inbound message/callback, not reconstructed
+
+
+@dataclass(frozen=True)
+class PendingAction:
+    action_id: str
+    request: ActionRequest
+    frozen: FrozenAction
+    created_at: float
+    display: str                # operator-rendered exact effects (PT), shown to owner
+
+
+class BrokerError(RuntimeError):
+    pass
+
+
+class Broker:
+    """File-backed, single-writer trust broker. Use one instance per host."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.exists():
+            self._write({"version": _STORE_VERSION, "pending": {}, "grants": {}, "spent": {}})
+        # tighten perms: only the broker uid may read/write
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+
+    # --- persistence (atomic) -------------------------------------------------
+    def _read(self) -> dict:
+        return json.loads(self.path.read_text())
+
+    def _write(self, data: dict) -> None:
+        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, ensure_ascii=False, sort_keys=True)
+                f.flush(); os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+    # --- step 1: propose (model may trigger; broker freezes) ------------------
+    def propose(self, raw_request: dict, resolve_manifest: Callable[[str, str], dict],
+                render: Callable[[FrozenAction], str]) -> PendingAction:
+        req = parse_request(raw_request)            # B1: positive admission, or raise
+        frozen = freeze(req, resolve_manifest)      # B3: trusted resolve + content hash
+        action_id = "act_" + uuid.uuid4().hex[:16]
+        pa = PendingAction(action_id=action_id, request=req, frozen=frozen,
+                           created_at=time.time(), display=render(frozen))
+        data = self._read()
+        data["pending"][action_id] = {
+            "request": {"kind": req.kind, "params": req.params},
+            "frozen": {"kind": frozen.kind, "slug": frozen.slug,
+                       "manifest": frozen.manifest, "action_hash": frozen.action_hash,
+                       "executor_version": frozen.executor_version},
+            "created_at": pa.created_at, "display": pa.display,
+        }
+        self._write(data)
+        return pa
+
+    def get_pending(self, action_id: str) -> Optional[PendingAction]:
+        data = self._read()
+        p = data["pending"].get(action_id)
+        if not p:
+            return None
+        fz = p["frozen"]
+        frozen = FrozenAction(kind=fz["kind"], slug=fz["slug"], manifest=fz["manifest"],
+                              action_hash=fz["action_hash"], executor_version=fz["executor_version"])
+        req = ActionRequest(kind=p["request"]["kind"], params=p["request"]["params"])
+        return PendingAction(action_id=action_id, request=req, frozen=frozen,
+                             created_at=p["created_at"], display=p["display"])
+
+    # --- step 2: approve (fresh native owner message bound to the action) -----
+    def approve(self, action_id: str, prov: Provenance) -> None:
+        if not prov.fresh_native:
+            raise BrokerError("approval requires a fresh native owner message")
+        data = self._read()
+        p = data["pending"].get(action_id)
+        if not p:
+            raise BrokerError("no pending action for that id (approve the shown plan first)")
+        if action_id in data["spent"]:
+            raise BrokerError("action already spent (single-use)")
+        now = time.time()
+        if now - p["created_at"] > _APPROVAL_TTL_S:
+            raise BrokerError("pending plan expired; propose again")
+        # bind the grant to the exact hash + owner/chat/bot/profile/session
+        data["grants"][action_id] = {
+            "action_hash": p["frozen"]["action_hash"],
+            "owner_id": prov.owner_id, "chat_id": prov.chat_id, "bot_id": prov.bot_id,
+            "profile": prov.profile, "session_id": prov.session_id,
+            "expiry": now + _APPROVAL_TTL_S,
+        }
+        self._write(data)
+
+    # --- step 3: claim (single-use, atomic, drift-checked) --------------------
+    def claim(self, action_id: str, claimed_hash: str, prov: Provenance) -> FrozenAction:
+        data = self._read()
+        g = data["grants"].get(action_id)
+        if not g:
+            raise BrokerError("no grant for that action (owner must approve first)")
+        if action_id in data["spent"]:
+            raise BrokerError("already claimed/spent (replay blocked)")
+        if time.time() > g["expiry"]:
+            raise BrokerError("grant expired")
+        # provenance must match the grant exactly
+        if (g["owner_id"], g["chat_id"], g["bot_id"], g["profile"], g["session_id"]) != \
+           (prov.owner_id, prov.chat_id, prov.bot_id, prov.profile, prov.session_id):
+            raise BrokerError("provenance mismatch (wrong owner/chat/session)")
+        p = data["pending"].get(action_id)
+        if not p:
+            raise BrokerError("pending record missing")
+        # drift check: the hash being executed must equal the approved hash
+        if claimed_hash != g["action_hash"] or claimed_hash != p["frozen"]["action_hash"]:
+            raise BrokerError("action hash drift; re-propose required")
+        fz = p["frozen"]
+        frozen = FrozenAction(kind=fz["kind"], slug=fz["slug"], manifest=fz["manifest"],
+                              action_hash=fz["action_hash"], executor_version=fz["executor_version"])
+        if not verify_frozen(frozen):
+            raise BrokerError("frozen manifest fails self-hash")
+        # atomically spend BEFORE returning (persist claim before any side effect)
+        data["spent"][action_id] = {"claimed_at": time.time(),
+                                    "runtime_label": "rt_" + action_id}
+        self._write(data)
+        return frozen
+
+
+# --- self-test -----------------------------------------------------------------
+if __name__ == "__main__":
+    import hashlib
+    tmp = Path(tempfile.mkdtemp()) / "broker.json"
+    b = Broker(tmp)
+    resolve = lambda k, s: {"image": "img@sha256:abc", "ports": ["8096:8096"],
+                            "mounts": ["/srv:/config"], "replace": None}
+    render = lambda fz: f"Instalar {fz.slug}: {fz.manifest}"
+    owner = Provenance("owner1", "chat1", "bot1", "default", "sess1", fresh_native=True)
+
+    pa = b.propose({"kind": "selfhost-install", "params": {"slug": "jellyfin"}}, resolve, render)
+    # approve without fresh native -> rejected
+    try:
+        b.approve(pa.action_id, Provenance("owner1", "chat1", "bot1", "default", "sess1", fresh_native=False))
+        raise SystemExit("FAIL: approved without fresh native")
+    except BrokerError:
+        pass
+    b.approve(pa.action_id, owner)
+    # claim with wrong hash -> rejected (drift)
+    try:
+        b.claim(pa.action_id, "deadbeef", owner); raise SystemExit("FAIL: drift not caught")
+    except BrokerError:
+        pass
+    # correct claim -> ok, single-use
+    fz = b.claim(pa.action_id, pa.frozen.action_hash, owner)
+    assert fz.slug == "jellyfin"
+    try:
+        b.claim(pa.action_id, pa.frozen.action_hash, owner); raise SystemExit("FAIL: replay not blocked")
+    except BrokerError:
+        pass
+    # provenance mismatch (different session) on a fresh action -> rejected
+    pa2 = b.propose({"kind": "selfhost-install", "params": {"slug": "immich"}}, resolve, render)
+    b.approve(pa2.action_id, owner)
+    try:
+        b.claim(pa2.action_id, pa2.frozen.action_hash,
+                Provenance("owner1", "chat1", "bot1", "default", "OTHER", fresh_native=True))
+        raise SystemExit("FAIL: provenance mismatch not caught")
+    except BrokerError:
+        pass
+    print("broker.py self-test OK")
