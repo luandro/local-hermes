@@ -23,8 +23,9 @@ class CPTest(unittest.TestCase):
         self.assertEqual(g._cp_upper(1200, 1200), 1.0)
 
     def test_monotonic(self):
-        # upper bound decreases as observed events k grows (more evidence of safety)
-        self.assertGreater(g._cp_upper(0, 100), g._cp_upper(5, 100))
+        # upper bound INCREASES with observed events k (k=0 = strongest safety
+        # evidence -> lowest bound; more failures -> higher rate upper bound)
+        self.assertGreater(g._cp_upper(5, 100), g._cp_upper(0, 100))
 
 
 class GateIntegrityTest(unittest.TestCase):
