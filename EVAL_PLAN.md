@@ -641,3 +641,20 @@ systemd: exit 0/SUCCESS, read-only, caught up (cursor 25406/25407). The loop now
 traffic automatically; safe-class probes (disk/mem/status/docker) will be queued as they appear.
 Review backlog via `python3 eval/corpus_loop.py stats`; approve/reject; export versioned; re-run §4
 gate once safe-class volume grows. To pause: `systemctl --user disable --now hermes-corpus-harvest.timer`.
+
+## OWNER-HERMES-01 design APPROVED (SOUND-WITH-CHANGES) — 2026-11-29
+#93a5caa9 closed: owner approved the propose/dispatcher/signer/registrar architecture per codex
+senior review (research/senior-review-hermes-design-2026-11-29.md). Verdict SOUND-WITH-CHANGES:
+build HERMES-02 as a capability boundary, but the CURRENT install-approval plugin does NOT yet
+establish it. 3 blockers folded into HERMES-02 (#42e67f5c, started):
+- B1 PROPOSE: blocklist is bypassable (bash -c/env/sudo/symlink/docker-API/interactive) -> use a
+  POSITIVE ALLOWLIST at the operation boundary (typed requests, fixed exec paths), like W1.
+- B2 DISPATCHER: a separate process only helps if it OWNS the capability; model tools currently
+  share the Docker socket/terminal -> dedicated non-root uid + sandbox (User=, NoNewPrivileges=,
+  dropped caps, ROOTLESS Docker; rootful socket = root).
+- B3 SIGNER: /aprovar checks neither owner id nor pending proposal; one grant can cover extra
+  ops; slug can change content plan->exec -> approve a FROZEN action by canonical HASH, bound to
+  owner+batch+session+expiry, SINGLE-USE, atomically claimed, durable replay protection.
+Plus: REGISTRAR outside gateway write authority; gate scope beyond installs (rc files, ssh,
+cron, user systemd, pkg mgrs, hermes config). SECURITY: rotate the plaintext provider credential
+codex saw exposed in config (treat as compromised).
