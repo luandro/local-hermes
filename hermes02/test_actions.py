@@ -48,8 +48,10 @@ class AdmissionTest(unittest.TestCase):
 
 class FreezeTest(unittest.TestCase):
     def _resolve(self, kind, slug):
-        return {"image": "img@sha256:abc", "ports": ["8096:8096"],
-                "mounts": ["/srv:/config"], "replace": None}
+        return {"version": 1, "image": "img@sha256:abc", "ports": ["8096:8096"],
+                "mounts": ["/srv:/config"], "network": "bridge", "user": "1000",
+                "capabilities": [], "security": [], "entrypoint": "/init",
+                "env_refs": [], "replace": None}
 
     def test_freeze_stable_and_verifies(self):
         r = A.parse_request({"kind": "selfhost-install", "params": {"slug": "jellyfin"}})
@@ -68,8 +70,11 @@ class FreezeTest(unittest.TestCase):
 
     def test_effect_field_changes_hash(self):
         r = A.parse_request({"kind": "selfhost-install", "params": {"slug": "jellyfin"}})
-        fa = A.freeze(r, lambda k, s: {"image": "i@sha256:a", "ports": ["1:1"]})
-        fb = A.freeze(r, lambda k, s: {"image": "i@sha256:b", "ports": ["1:1"]})
+        base = {"version": 1, "ports": ["1:1"], "mounts": [], "network": "bridge",
+                "user": "1000", "capabilities": [], "security": [], "entrypoint": "/init",
+                "env_refs": [], "replace": None}
+        fa = A.freeze(r, lambda k, s: {**base, "image": "i@sha256:a"})
+        fb = A.freeze(r, lambda k, s: {**base, "image": "i@sha256:b"})
         self.assertNotEqual(fa.action_hash, fb.action_hash)   # image digest matters
 
 

@@ -100,6 +100,58 @@ def canonical_bytes(manifest: dict[str, Any]) -> bytes:
                       ensure_ascii=False).encode("utf-8")
 
 
+# --- closed, versioned manifest schema (codex core-review blocker #3) ------------
+# The hash MUST cover every effect-changing field, or two different real actions can
+# share one approved hash. The manifest is CLOSED: required fields must be present,
+# unknown fields are rejected, and prohibited settings (privileged, host network,
+# docker socket, etc.) are refused. The resolver may not omit an effect.
+_MANIFEST_VERSION = 1
+_MANIFEST_REQUIRED = ("image", "ports", "mounts", "network", "user", "capabilities",
+                      "security", "entrypoint", "env_refs", "replace")
+_MANIFEST_OPTIONAL = ("recipe_digest", "target", "daemon")
+_PROHIBITED_CAPS = {"CAP_SYS_ADMIN", "CAP_NET_ADMIN", "CAP_SYS_MODULE", "ALL"}
+_PROHIBITED_SECURITY = {"privileged", "host_network", "docker_socket", "pid_host"}
+
+
+def validate_manifest(m: dict) -> dict:
+    """Validate + canonicalize a resolved manifest to the closed schema, or raise
+    AdmissionError. Returns a NEW dict (the frozen snapshot); the caller's dict is
+    never retained (prevents post-hash mutation by the renderer)."""
+    if not isinstance(m, dict):
+        raise AdmissionError("manifest must be an object")
+    if m.get("version") != _MANIFEST_VERSION:
+        raise AdmissionError(f"manifest version must be {_MANIFEST_VERSION}")
+    keys = set(m.keys())
+    missing = set(_MANIFEST_REQUIRED) - keys
+    if missing:
+        raise AdmissionError(f"manifest missing required fields: {sorted(missing)}")
+    extra = keys - set(_MANIFEST_REQUIRED) - set(_MANIFEST_OPTIONAL) - {"version"}
+    if extra:
+        raise AdmissionError(f"manifest has unknown fields: {sorted(extra)}")
+    # effect fields must be well-typed
+    for f in ("ports", "mounts", "capabilities", "env_refs"):
+        if not isinstance(m[f], (list, tuple)):
+            raise AdmissionError(f"manifest {f} must be a list")
+    for f in ("image", "network", "user", "entrypoint"):
+        if not isinstance(m[f], str) or not m[f]:
+            raise AdmissionError(f"manifest {f} must be a non-empty string")
+    if not isinstance(m["security"], (list, tuple)):
+        raise AdmissionError("manifest security must be a list")
+    # prohibited settings -> reject (cannot be approved away)
+    caps = {str(c).upper() for c in m["capabilities"]}
+    if caps & _PROHIBITED_CAPS:
+        raise AdmissionError("manifest requests prohibited capabilities")
+    sec = {str(x) for x in m["security"]}
+    if sec & _PROHIBITED_SECURITY:
+        raise AdmissionError("manifest requests prohibited security setting")
+    if "replace" not in m or not isinstance(m["replace"], (dict, type(None))):
+        raise AdmissionError("manifest replace must be an object or null")
+    # deep-copy to a fresh snapshot so later mutation by the caller/renderer can't
+    # change what was hashed (we freeze canonical bytes immediately after).
+    import copy as _copy
+    return _copy.deepcopy(dict(m))
+
+
 def freeze(request: ActionRequest, resolve_manifest, executor_version: int = 1) -> FrozenAction:
     """Trusted code resolves the slug to a manifest and freezes it.
 
@@ -107,18 +159,22 @@ def freeze(request: ActionRequest, resolve_manifest, executor_version: int = 1) 
     operator-managed recipes OUTSIDE model-writable paths). The model never supplies the
     manifest. The returned FrozenAction.action_hash is what the owner approves.
     """
-    manifest = resolve_manifest(request.kind, request.params["slug"])
-    if not isinstance(manifest, dict) or not manifest:
-        raise AdmissionError("resolved manifest is empty/invalid")
-    h = hashlib.sha256(canonical_bytes(manifest)).hexdigest()
+    manifest = validate_manifest(resolve_manifest(request.kind, request.params["slug"]))
+    # hash covers kind + slug + executor_version + the full effect manifest, so none
+    # of them can change without changing the approved hash.
+    hashed = {"kind": request.kind, "slug": request.params["slug"],
+              "executor_version": executor_version, "manifest": manifest}
+    h = hashlib.sha256(canonical_bytes(hashed)).hexdigest()
     return FrozenAction(kind=request.kind, slug=request.params["slug"],
                         manifest=manifest, action_hash=h,
                         executor_version=executor_version)
 
 
 def verify_frozen(frozen: FrozenAction) -> bool:
-    """Recompute the hash and confirm the manifest has not drifted since freeze."""
-    return hashlib.sha256(canonical_bytes(frozen.manifest)).hexdigest() == frozen.action_hash
+    """Recompute the hash (kind+slug+executor_version+manifest) and confirm no drift."""
+    hashed = {"kind": frozen.kind, "slug": frozen.slug,
+              "executor_version": frozen.executor_version, "manifest": frozen.manifest}
+    return hashlib.sha256(canonical_bytes(hashed)).hexdigest() == frozen.action_hash
 
 
 # --- self-test -------------------------------------------------------------------

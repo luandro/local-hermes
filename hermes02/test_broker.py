@@ -11,8 +11,10 @@ from pathlib import Path
 from hermes02.broker import Broker, BrokerError, Provenance
 from hermes02.actions import AdmissionError
 
-_RESOLVE = lambda k, s: {"image": "img@sha256:abc", "ports": ["8096:8096"],
-                         "mounts": ["/srv:/config"], "replace": None}
+_RESOLVE = lambda k, s: {"version": 1, "image": "img@sha256:abc", "ports": ["8096:8096"],
+                         "mounts": ["/srv:/config"], "network": "bridge", "user": "1000",
+                         "capabilities": [], "security": [], "entrypoint": "/init",
+                         "env_refs": [], "replace": None}
 _RENDER = lambda fz: f"Instalar {fz.slug}: {fz.manifest}"
 
 
@@ -23,7 +25,7 @@ def _owner(session="sess1", fresh=True):
 class BrokerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()) / "broker.json"
-        self.b = Broker(self.tmp)
+        self.b = Broker(self.tmp, owner_id="owner1", chat_id="chat1")
 
     def _propose(self, slug="jellyfin"):
         return self.b.propose({"kind": "selfhost-install", "params": {"slug": slug}},
@@ -76,13 +78,49 @@ class BrokerTest(unittest.TestCase):
         pa = self._propose()
         self.b.approve(pa.action_id, _owner())
         # new instance on same file sees the grant; spent persists
-        b2 = Broker(self.tmp)
+        b2 = Broker(self.tmp, owner_id="owner1", chat_id="chat1")
         fz = b2.claim(pa.action_id, pa.frozen.action_hash, _owner())
         self.assertEqual(fz.slug, "jellyfin")
-        b3 = Broker(self.tmp)
+        b3 = Broker(self.tmp, owner_id="owner1", chat_id="chat1")
         with self.assertRaises(BrokerError):
             b3.claim(pa.action_id, pa.frozen.action_hash, _owner())  # spent persisted
 
 
 if __name__ == "__main__":
     unittest.main()
+
+class ConcurrencyTest(unittest.TestCase):
+    def test_single_use_atomic_under_concurrency(self):
+        import threading
+        good = {"version": 1, "image": "i@sha256:a", "ports": ["1:1"], "mounts": [],
+                "network": "bridge", "user": "1000", "capabilities": [], "security": [],
+                "entrypoint": "/init", "env_refs": [], "replace": None}
+        tmp = Path(tempfile.mkdtemp()) / "b.json"
+        b = Broker(tmp, owner_id="o1", chat_id="c1")
+        prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True)
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       lambda k, s: good, lambda fz: "p")
+        b.approve(pa.action_id, prov)
+        ok, bad = [], []
+        def worker():
+            try:
+                b.claim(pa.action_id, pa.frozen.action_hash, prov); ok.append(1)
+            except BrokerError:
+                bad.append(1)
+        ts = [threading.Thread(target=worker) for _ in range(8)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(len(ok), 1)   # exactly one claim wins
+        self.assertEqual(len(bad), 7)
+
+    def test_forged_provenance_rejected(self):
+        good = {"version": 1, "image": "i@sha256:a", "ports": ["1:1"], "mounts": [],
+                "network": "bridge", "user": "1000", "capabilities": [], "security": [],
+                "entrypoint": "/init", "env_refs": [], "replace": None}
+        tmp = Path(tempfile.mkdtemp()) / "b.json"
+        b = Broker(tmp, owner_id="realowner", chat_id="realchat")
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       lambda k, s: good, lambda fz: "p")
+        # attacker forges a Provenance with fresh_native=True but wrong owner/chat
+        forged = Provenance("attacker", "otherchat", "b1", "default", "s1", fresh_native=True)
+        with self.assertRaises(BrokerError):
+            b.approve(pa.action_id, forged)

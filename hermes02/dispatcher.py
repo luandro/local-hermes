@@ -84,30 +84,51 @@ class Dispatcher:
         return DispatchResult(action_id, status, out.get("detail", {}))
 
     def reconcile(self) -> list[DispatchResult]:
-        """On restart: classify every claimed-but-unresolved action. Never retries silently."""
+        """On restart: classify every claimed-but-unresolved action. Never retries silently.
+        Reconciles from the BROKER's durable spent records (not only registrar claims), so a
+        crash between the broker spend and the registrar claim append is still recovered
+        (codex core-review blocker #4)."""
         results = []
+        seen = set()
+        # source of truth = broker spent records (persisted before any side effect)
+        for sp in self.broker.spent_actions():
+            action_id = sp["action_id"]
+            seen.add(action_id)
+            results.append(self._reconcile_one(action_id, sp.get("runtime_label"),
+                                                self._hash_for(action_id)))
+        # also cover any registrar claim the broker doesn't know (defensive)
         for ev in self.registrar.events_for_all_kind("claim"):
             action_id = ev["body"]["action_id"]
-            rt = ev["body"]["detail"].get("runtime_label")
-            # skip only if a FINAL outcome (success/failed) already recorded;
-            # an indeterminate outcome must be reclassified on reconcile.
-            outcomes = self.registrar.events_for_kind(action_id, "outcome")
-            if any(o["body"]["detail"].get("status") in ("success", "failed") for o in outcomes):
+            if action_id in seen:
                 continue
-            st = self.executor.status(rt) if rt else None
-            if st in ("success", "failed"):
-                self._log_outcome(action_id, ev["body"]["action_hash"], st,
-                                  {"runtime_label": rt, "reconciled": True})
-                results.append(DispatchResult(action_id, st, {"reconciled": True}))
-            else:
-                # unknown -> hold for operator review, do NOT retry
-                self.registrar.append(AuditEvent(
-                    event_id=f"{action_id}:reconcile", action_id=action_id,
-                    action_hash=ev["body"]["action_hash"], kind="reconcile",
-                    detail={"runtime_label": rt, "decision": "indeterminate-hold"}))
-                results.append(DispatchResult(action_id, "indeterminate",
-                                              {"runtime_label": rt, "held": True}))
+            seen.add(action_id)
+            results.append(self._reconcile_one(action_id,
+                                               ev["body"]["detail"].get("runtime_label"),
+                                               ev["body"]["action_hash"]))
         return results
+
+    def _hash_for(self, action_id: str) -> str:
+        # the action hash is in the broker's grant/pending; fall back to registrar claim
+        for ev in self.registrar.events_for_kind(action_id, "claim"):
+            return ev["body"]["action_hash"]
+        return ""
+
+    def _reconcile_one(self, action_id, rt, h) -> DispatchResult:
+        # skip only if a FINAL outcome (success/failed) already recorded;
+        # an indeterminate outcome must be reclassified on reconcile.
+        outcomes = self.registrar.events_for_kind(action_id, "outcome")
+        if any(o["body"]["detail"].get("status") in ("success", "failed") for o in outcomes):
+            return DispatchResult(action_id, "resolved", {"already": True})
+        st = self.executor.status(rt) if rt else None
+        if st in ("success", "failed"):
+            self._log_outcome(action_id, h, st, {"runtime_label": rt, "reconciled": True})
+            return DispatchResult(action_id, st, {"reconciled": True})
+        # unknown -> hold for operator review, do NOT retry
+        self.registrar.append(AuditEvent(
+            event_id=f"{action_id}:reconcile", action_id=action_id,
+            action_hash=h, kind="reconcile",
+            detail={"runtime_label": rt, "decision": "indeterminate-hold"}))
+        return DispatchResult(action_id, "indeterminate", {"runtime_label": rt, "held": True})
 
     # --- registrar helpers ----------------------------------------------------
     def _log_outcome(self, action_id, h, status, detail):

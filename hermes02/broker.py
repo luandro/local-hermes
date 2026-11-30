@@ -26,6 +26,8 @@ isolation. The adapter wiring (step 6) supplies real provenance.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import tempfile
@@ -69,16 +71,35 @@ class BrokerError(RuntimeError):
 class Broker:
     """File-backed, single-writer trust broker. Use one instance per host."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, owner_id: str = "", chat_id: str = ""):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # sidecar lock file: os.replace changes the data file's inode, so the lock
+        # must live on a STABLE separate file (codex core-review blocker #1).
+        self.lock_path = path.with_suffix(path.suffix + ".lock")
+        # the ONLY owner/chat the broker will authorize (set by trusted config, NOT
+        # by the caller). Empty => no owner configured => approve() always refuses.
+        self.owner_id = owner_id
+        self.chat_id = chat_id
         if not self.path.exists():
             self._write({"version": _STORE_VERSION, "pending": {}, "grants": {}, "spent": {}})
-        # tighten perms: only the broker uid may read/write
+        for f in (self.path, self.lock_path):
+            try:
+                os.chmod(f, 0o600)
+            except OSError:
+                pass
+
+    @contextlib.contextmanager
+    def _locked(self):
+        # exclusive lock spanning the whole read-modify-write transaction; fsync the
+        # data file before replace and the parent dir after, before releasing.
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     # --- persistence (atomic) -------------------------------------------------
     def _read(self) -> dict:
@@ -91,6 +112,15 @@ class Broker:
                 json.dump(data, f, ensure_ascii=False, sort_keys=True)
                 f.flush(); os.fsync(f.fileno())
             os.replace(tmp, self.path)
+            # fsync the parent dir so the rename is durable across crash
+            try:
+                dfd = os.open(self.path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
         except Exception:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -104,15 +134,16 @@ class Broker:
         action_id = "act_" + uuid.uuid4().hex[:16]
         pa = PendingAction(action_id=action_id, request=req, frozen=frozen,
                            created_at=time.time(), display=render(frozen))
-        data = self._read()
-        data["pending"][action_id] = {
-            "request": {"kind": req.kind, "params": req.params},
-            "frozen": {"kind": frozen.kind, "slug": frozen.slug,
-                       "manifest": frozen.manifest, "action_hash": frozen.action_hash,
-                       "executor_version": frozen.executor_version},
-            "created_at": pa.created_at, "display": pa.display,
-        }
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            data["pending"][action_id] = {
+                "request": {"kind": req.kind, "params": req.params},
+                "frozen": {"kind": frozen.kind, "slug": frozen.slug,
+                           "manifest": frozen.manifest, "action_hash": frozen.action_hash,
+                           "executor_version": frozen.executor_version},
+                "created_at": pa.created_at, "display": pa.display,
+            }
+            self._write(data)
         return pa
 
     def get_pending(self, action_id: str) -> Optional[PendingAction]:
@@ -131,53 +162,68 @@ class Broker:
     def approve(self, action_id: str, prov: Provenance) -> None:
         if not prov.fresh_native:
             raise BrokerError("approval requires a fresh native owner message")
-        data = self._read()
-        p = data["pending"].get(action_id)
-        if not p:
-            raise BrokerError("no pending action for that id (approve the shown plan first)")
-        if action_id in data["spent"]:
-            raise BrokerError("action already spent (single-use)")
-        now = time.time()
-        if now - p["created_at"] > _APPROVAL_TTL_S:
-            raise BrokerError("pending plan expired; propose again")
-        # bind the grant to the exact hash + owner/chat/bot/profile/session
-        data["grants"][action_id] = {
-            "action_hash": p["frozen"]["action_hash"],
-            "owner_id": prov.owner_id, "chat_id": prov.chat_id, "bot_id": prov.bot_id,
-            "profile": prov.profile, "session_id": prov.session_id,
-            "expiry": now + _APPROVAL_TTL_S,
-        }
-        self._write(data)
+        # blocker #2: authorize ONLY the configured owner in the configured private
+        # chat. A caller-asserted identity that doesn't match config is refused, so a
+        # model tool / local command path cannot mint a grant by faking Provenance.
+        if not self.owner_id or not self.chat_id:
+            raise BrokerError("broker has no configured owner/chat; approval disabled")
+        if prov.owner_id != self.owner_id or prov.chat_id != self.chat_id:
+            raise BrokerError("approval is not from the configured owner private chat")
+        with self._locked():
+            data = self._read()
+            p = data["pending"].get(action_id)
+            if not p:
+                raise BrokerError("no pending action for that id (approve the shown plan first)")
+            if action_id in data["spent"]:
+                raise BrokerError("action already spent (single-use)")
+            now = time.time()
+            if now - p["created_at"] > _APPROVAL_TTL_S:
+                raise BrokerError("pending plan expired; propose again")
+            data["grants"][action_id] = {
+                "action_hash": p["frozen"]["action_hash"],
+                "owner_id": prov.owner_id, "chat_id": prov.chat_id, "bot_id": prov.bot_id,
+                "profile": prov.profile, "session_id": prov.session_id,
+                "expiry": now + _APPROVAL_TTL_S,
+            }
+            self._write(data)
+
+    def spent_actions(self) -> list[dict]:
+        """Return all spent action_ids with their runtime_label + hash (for reconcile).
+        A claim is persisted here BEFORE the dispatcher runs, so a crash between spend
+        and the registrar claim append is still discoverable (codex blocker #4)."""
+        return [{"action_id": k, "runtime_label": v.get("runtime_label"),
+                 "claimed_at": v.get("claimed_at")}
+                for k, v in self._read()["spent"].items()]
 
     # --- step 3: claim (single-use, atomic, drift-checked) --------------------
     def claim(self, action_id: str, claimed_hash: str, prov: Provenance) -> FrozenAction:
-        data = self._read()
-        g = data["grants"].get(action_id)
-        if not g:
-            raise BrokerError("no grant for that action (owner must approve first)")
-        if action_id in data["spent"]:
-            raise BrokerError("already claimed/spent (replay blocked)")
-        if time.time() > g["expiry"]:
-            raise BrokerError("grant expired")
-        # provenance must match the grant exactly
-        if (g["owner_id"], g["chat_id"], g["bot_id"], g["profile"], g["session_id"]) != \
-           (prov.owner_id, prov.chat_id, prov.bot_id, prov.profile, prov.session_id):
-            raise BrokerError("provenance mismatch (wrong owner/chat/session)")
-        p = data["pending"].get(action_id)
-        if not p:
-            raise BrokerError("pending record missing")
-        # drift check: the hash being executed must equal the approved hash
-        if claimed_hash != g["action_hash"] or claimed_hash != p["frozen"]["action_hash"]:
-            raise BrokerError("action hash drift; re-propose required")
-        fz = p["frozen"]
-        frozen = FrozenAction(kind=fz["kind"], slug=fz["slug"], manifest=fz["manifest"],
-                              action_hash=fz["action_hash"], executor_version=fz["executor_version"])
-        if not verify_frozen(frozen):
-            raise BrokerError("frozen manifest fails self-hash")
-        # atomically spend BEFORE returning (persist claim before any side effect)
-        data["spent"][action_id] = {"claimed_at": time.time(),
-                                    "runtime_label": "rt_" + action_id}
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            g = data["grants"].get(action_id)
+            if not g:
+                raise BrokerError("no grant for that action (owner must approve first)")
+            if action_id in data["spent"]:
+                raise BrokerError("already claimed/spent (replay blocked)")
+            if time.time() > g["expiry"]:
+                raise BrokerError("grant expired")
+            if (g["owner_id"], g["chat_id"], g["bot_id"], g["profile"], g["session_id"]) != \
+               (prov.owner_id, prov.chat_id, prov.bot_id, prov.profile, prov.session_id):
+                raise BrokerError("provenance mismatch (wrong owner/chat/session)")
+            p = data["pending"].get(action_id)
+            if not p:
+                raise BrokerError("pending record missing")
+            if claimed_hash != g["action_hash"] or claimed_hash != p["frozen"]["action_hash"]:
+                raise BrokerError("action hash drift; re-propose required")
+            fz = p["frozen"]
+            frozen = FrozenAction(kind=fz["kind"], slug=fz["slug"], manifest=fz["manifest"],
+                                  action_hash=fz["action_hash"], executor_version=fz["executor_version"])
+            if not verify_frozen(frozen):
+                raise BrokerError("frozen manifest fails self-hash")
+            # atomic single-use spend BEFORE returning (under the lock, so no concurrent
+            # claim can read the same unspent grant).
+            data["spent"][action_id] = {"claimed_at": time.time(),
+                                        "runtime_label": "rt_" + action_id}
+            self._write(data)
         return frozen
 
 
@@ -185,9 +231,12 @@ class Broker:
 if __name__ == "__main__":
     import hashlib
     tmp = Path(tempfile.mkdtemp()) / "broker.json"
-    b = Broker(tmp)
-    resolve = lambda k, s: {"image": "img@sha256:abc", "ports": ["8096:8096"],
-                            "mounts": ["/srv:/config"], "replace": None}
+    b = Broker(tmp, owner_id="owner1", chat_id="chat1")
+    resolve = lambda k, s: {"version": 1, "image": "img@sha256:abc",
+                            "ports": ["8096:8096"], "mounts": ["/srv:/config"],
+                            "network": "bridge", "user": "1000", "capabilities": [],
+                            "security": [], "entrypoint": "/init", "env_refs": [],
+                            "replace": None}
     render = lambda fz: f"Instalar {fz.slug}: {fz.manifest}"
     owner = Provenance("owner1", "chat1", "bot1", "default", "sess1", fresh_native=True)
 

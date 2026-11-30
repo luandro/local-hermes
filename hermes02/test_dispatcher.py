@@ -12,7 +12,10 @@ from hermes02.broker import Broker, Provenance
 from hermes02.registrar import Registrar
 from hermes02.dispatcher import Dispatcher
 
-_RESOLVE = lambda k, s: {"image": "img@sha256:abc", "ports": ["8096:8096"]}
+_RESOLVE = lambda k, s: {"version": 1, "image": "img@sha256:abc", "ports": ["8096:8096"],
+                         "mounts": [], "network": "bridge", "user": "1000",
+                         "capabilities": [], "security": [], "entrypoint": "/init",
+                         "env_refs": [], "replace": None}
 _RENDER = lambda fz: f"plano {fz.slug}"
 
 
@@ -36,7 +39,7 @@ class FakeExec:
 class DispatcherTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
-        self.b = Broker(self.d / "broker.json")
+        self.b = Broker(self.d / "broker.json", owner_id="o1", chat_id="c1")
         self.reg = Registrar(self.d / "audit.json")
 
     def _approved(self, slug="jellyfin"):
