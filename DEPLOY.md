@@ -68,3 +68,14 @@ Telegram gateway is the signer). CPU-only friendly.
 python3 -m unittest discover -s hermes02 -p 'test_*.py'   # 36 tests
 ./serve.sh &   # then: hermes chat -q "quanto espaço livre tem no disco?"
 ```
+## ✅ VERIFIED LIVE (2026-11-30)
+HERMES-02 proven end-to-end on this ThinkPad: rootless Docker (uid 992) ran a frozen
+hello-world action via the non-root dispatcher; replay rejected; audit chain valid:
+```
+proposed: act_94e03c73281f4011 hash 80ac4aec88bf
+dispatch: success {'container_id': 'ae2d90c8...', 'name': 'rt_act_94e03c73281f4011'}
+replay: rejected
+chain_ok: True
+```
+Signer identity (from verified ~/.hermes config): chat 244055394, bot 8673101426.
+Enable the daemons: `sudo systemctl enable --now hermes02-collector hermes02-dispatcher`.
