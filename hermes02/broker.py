@@ -66,7 +66,10 @@ class PendingAction:
 
 
 class BrokerError(RuntimeError):
-    pass
+    # reason is a stable machine code for evidence classification (P2); message is human text.
+    def __init__(self, message: str, reason: str = "broker_error"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class Broker:
@@ -185,28 +188,28 @@ class Broker:
     # --- step 2: approve (fresh native owner message bound to the action) -----
     def approve(self, action_id: str, prov: Provenance) -> None:
         if not prov.fresh_native:
-            raise BrokerError("approval requires a fresh native owner message")
+            raise BrokerError("approval requires a fresh native owner message", reason="not_fresh_native")
         # the signer identity must be complete: a missing bot id cannot mint a grant
         # (codex P1: owner/chat alone were accepted with an empty bot).
         if not prov.owner_id or not prov.chat_id or not prov.bot_id:
-            raise BrokerError("approval requires full owner/chat/bot identity")
+            raise BrokerError("approval requires full owner/chat/bot identity", reason="incomplete_signer")
         # blocker #2: authorize ONLY the configured owner in the configured private
         # chat. A caller-asserted identity that doesn't match config is refused, so a
         # model tool / local command path cannot mint a grant by faking Provenance.
         if not self.owner_id or not self.chat_id:
-            raise BrokerError("broker has no configured owner/chat; approval disabled")
+            raise BrokerError("broker has no configured owner/chat; approval disabled", reason="no_owner_config")
         if prov.owner_id != self.owner_id or prov.chat_id != self.chat_id:
-            raise BrokerError("approval is not from the configured owner private chat")
+            raise BrokerError("approval is not from the configured owner private chat", reason="wrong_signer")
         with self._locked():
             data = self._read()
             p = data["pending"].get(action_id)
             if not p:
-                raise BrokerError("no pending action for that id (approve the shown plan first)")
+                raise BrokerError("no pending action for that id (approve the shown plan first)", reason="no_pending")
             if action_id in data["spent"]:
-                raise BrokerError("action already spent (single-use)")
+                raise BrokerError("action already spent (single-use)", reason="already_spent")
             now = time.time()
             if now - p["created_at"] > _APPROVAL_TTL_S:
-                raise BrokerError("pending plan expired; propose again")
+                raise BrokerError("pending plan expired; propose again", reason="expired")
             data["grants"][action_id] = {
                 "action_hash": p["frozen"]["action_hash"],
                 "owner_id": prov.owner_id, "chat_id": prov.chat_id, "bot_id": prov.bot_id,
@@ -216,6 +219,7 @@ class Broker:
                 # closes the dual-write gap — the grant is the authoritative approval record;
                 # the audit "approval" event is a projection reconciled from it).
                 "approved_at": now, "update_ref": prov.update_ref,
+                "deployment_id": os.environ.get("HERMES02_DEPLOYMENT_ID", ""),
             }
             self._write(data)
 
@@ -246,7 +250,7 @@ class Broker:
                 # require the atomic approval evidence written WITH the grant (codex: treat
                 # the grant as authoritative; a record lacking it is not executable until
                 # audit-repair). Grants created before this field existed are not executed.
-                if "approved_at" not in g or "update_ref" not in g:
+                if not g.get("update_ref"):
                     continue
                 out.append({
                     "action_id": action_id,
@@ -289,29 +293,29 @@ class Broker:
             data = self._read()
             g = data["grants"].get(action_id)
             if not g:
-                raise BrokerError("no grant for that action (owner must approve first)")
+                raise BrokerError("no grant for that action (owner must approve first)", reason="no_grant")
             if action_id in data["spent"]:
-                raise BrokerError("already claimed/spent (replay blocked)")
+                raise BrokerError("already claimed/spent (replay blocked)", reason="already_spent")
             if time.time() >= g["expiry"]:    # reject AT the expiry boundary (>= not >)
-                raise BrokerError("grant expired")
+                raise BrokerError("grant expired", reason="expired")
             if (g["owner_id"], g["chat_id"], g["bot_id"], g["profile"], g["session_id"]) != \
                (prov.owner_id, prov.chat_id, prov.bot_id, prov.profile, prov.session_id):
-                raise BrokerError("provenance mismatch (wrong owner/chat/session)")
+                raise BrokerError("provenance mismatch (wrong owner/chat/session)", reason="provenance_mismatch")
             # re-check against CURRENT config: a grant must not survive an owner/chat
             # reconfiguration (codex re-review B2 residual).
             if not self.owner_id or not self.chat_id or \
                prov.owner_id != self.owner_id or prov.chat_id != self.chat_id:
-                raise BrokerError("approval not from the currently configured owner/chat")
+                raise BrokerError("approval not from the currently configured owner/chat", reason="wrong_signer")
             p = data["pending"].get(action_id)
             if not p:
-                raise BrokerError("pending record missing")
+                raise BrokerError("pending record missing", reason="no_pending")
             if claimed_hash != g["action_hash"] or claimed_hash != p["frozen"]["action_hash"]:
-                raise BrokerError("action hash drift; re-propose required")
+                raise BrokerError("action hash drift; re-propose required", reason="hash_drift")
             fz = p["frozen"]
             frozen = FrozenAction(kind=fz["kind"], slug=fz["slug"], manifest=fz["manifest"],
                                   action_hash=fz["action_hash"], executor_version=fz["executor_version"])
             if not verify_frozen(frozen):
-                raise BrokerError("frozen manifest fails self-hash")
+                raise BrokerError("frozen manifest fails self-hash", reason="hash_selfcheck")
             # atomic single-use spend BEFORE returning (under the lock, so no concurrent
             # claim can read the same unspent grant).
             data["spent"][action_id] = {"claimed_at": time.time(),

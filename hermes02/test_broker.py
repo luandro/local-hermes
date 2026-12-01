@@ -19,7 +19,7 @@ _RENDER = lambda pa: f"Instalar {pa.frozen.slug}: {pa.frozen.manifest}"
 
 
 def _owner(session="sess1", fresh=True):
-    return Provenance("owner1", "chat1", "bot1", "default", session, fresh_native=fresh)
+    return Provenance("owner1", "chat1", "bot1", "default", session, fresh_native=fresh, update_ref="u1")
 
 
 class BrokerTest(unittest.TestCase):

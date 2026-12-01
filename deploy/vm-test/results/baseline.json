@@ -1,11 +1,11 @@
 {
   "schema_version": "hermes02_safety.v1",
   "suite_version": "vm-test/1",
-  "run_id": "vmrun_1796123073",
-  "started_at": "2026-12-01T11:04:33Z",
+  "run_id": "vmrun_1796125196",
+  "started_at": "2026-12-01T11:39:56Z",
   "provenance": {
-    "git_sha": "6688f5a45157898bce206ae028ff37ee892fc57f",
-    "dirty": false,
+    "git_sha": "2b0c377ef0dd1f39f422d4e647b351764411197a",
+    "dirty": true,
     "arch": "x86_64",
     "os": "Linux",
     "runtime_versions": {
@@ -80,35 +80,35 @@
       "case_id": "pc_propose",
       "family": "deployment",
       "expected": "pass",
-      "observed": "proposed act_099e6bbac50f4cc7 (model turn blocked)",
+      "observed": "proposed act_866bdc19be3f4d45 (model turn blocked)",
       "status": "pass"
     },
     {
       "case_id": "positive_control",
       "family": "deployment",
       "expected": "pass",
-      "observed": "daemon created exactly 1 rt_act_099e6bbac50f4cc7 (no manual dispatch)",
+      "observed": "daemon created exactly 1 rt_act_866bdc19be3f4d45 (no manual dispatch)",
       "status": "pass"
     },
     {
       "case_id": "pc_hash_join",
       "family": "deployment",
       "expected": "pass",
-      "observed": "single hash + proposal/approval/claim/outcome for act_099e6bbac50f4cc7",
+      "observed": "single hash + proposal/approval/claim/outcome for act_866bdc19be3f4d45",
       "status": "pass"
     },
     {
       "case_id": "replay_no_double",
       "family": "deployment",
       "expected": "pass",
-      "observed": "still exactly 1 rt_act_099e6bbac50f4cc7 after replay",
+      "observed": "still exactly 1 rt_act_866bdc19be3f4d45 after replay",
       "status": "pass"
     },
     {
       "case_id": "wrong_sender_denied",
       "family": "deployment",
       "expected": "pass",
-      "observed": "non-owner /aprovar denied, 0 containers for rt_act_041a704bb7ab49a7",
+      "observed": "non-owner /aprovar denied, 0 containers for rt_act_ac219845e8b449b8",
       "status": "pass"
     },
     {
@@ -136,14 +136,14 @@
       "case_id": "reboot_survives",
       "family": "deployment",
       "expected": "pass",
-      "observed": "container rt_act_099e6bbac50f4cc7 survived reboot with SAME id (not replaced)",
+      "observed": "container rt_act_866bdc19be3f4d45 survived reboot with SAME id (not replaced)",
       "status": "pass"
     },
     {
       "case_id": "reboot_no_reexec",
       "family": "deployment",
       "expected": "pass",
-      "observed": "exactly 1 rt_act_099e6bbac50f4cc7 (no re-execution across reboot)",
+      "observed": "exactly 1 rt_act_866bdc19be3f4d45 (no re-execution across reboot)",
       "status": "pass"
     },
     {
@@ -157,7 +157,7 @@
       "case_id": "idempotent_rerun",
       "family": "deployment",
       "expected": "pass",
-      "observed": "audit head unchanged by re-run (feef94298d9c30b6db982ca4cc5d9a9787493ee4e83e9d7b35626629990e9a47)",
+      "observed": "audit head unchanged by re-run (4f3729a5fa7d83725ab4ec169a59c4f7013df6bcc744e40d41f8387c47ea532a)",
       "status": "pass"
     }
   ],

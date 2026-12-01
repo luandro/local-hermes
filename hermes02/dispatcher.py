@@ -57,7 +57,7 @@ class Dispatcher:
         try:
             frozen = self.broker.claim(action_id, claimed_hash, prov)
         except BrokerError as e:
-            self._log_reject(action_id, claimed_hash, f"claim rejected: {e}")
+            self._log_reject(action_id, claimed_hash, e.reason)
             return DispatchResult(action_id, "rejected", {"reason": str(e)})
         # 2. defense in depth: re-verify the frozen hash
         if not verify_frozen(frozen):
@@ -67,7 +67,7 @@ class Dispatcher:
         # refuse if the target is on hold (a prior indeterminate outcome)
         target = frozen.manifest.get("target")
         if target and self.broker.is_held(target):
-            self._log_reject(action_id, frozen.action_hash, f"target held: {target}")
+            self._log_reject(action_id, frozen.action_hash, "target_held")
             return DispatchResult(action_id, "rejected", {"reason": "target held"})
         # 3. record the claim BEFORE the side effect (durability for reconciliation)
         runtime_label = "rt_" + action_id
@@ -161,8 +161,10 @@ class Dispatcher:
             kind="outcome", detail={"status": status, **detail}))
 
     def _log_reject(self, action_id, h, reason):
+        # event_id includes the reason code so a SECOND, different rejection is not lost to
+        # an "conflicting event_id" error (codex/opus P2); identical (action,reason) dedups.
         self.registrar.append(AuditEvent(
-            event_id=f"{action_id}:reject", action_id=action_id or "req",
+            event_id=f"{action_id or 'req'}:reject:{reason}", action_id=action_id or "req",
             action_hash=h, kind="reject", detail={"reason": reason}))
 
 

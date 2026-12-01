@@ -20,7 +20,7 @@ _RENDER = lambda pa: f"plano {pa.frozen.slug}"
 
 
 def _prov(session="s1"):
-    return Provenance("o1", "c1", "b1", "default", session, fresh_native=True)
+    return Provenance("o1", "c1", "b1", "default", session, fresh_native=True, update_ref="u1")
 
 
 class FakeExec:

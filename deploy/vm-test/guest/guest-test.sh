@@ -235,7 +235,7 @@ PY
 import sys
 from hermes02 import adapter as A
 print(A.on_aprovar(sys.argv[1], owner_id="424242", chat_id="424242", bot_id="999",
-                   profile="default", session_id="vm", fresh_native=True))
+                   profile="default", session_id="vm", fresh_native=True, update_id="upd-"+sys.argv[1]))
 PY
     # poll (<=40s) for the daemon to create exactly the rt_<id> container — no manual dispatch
     OK=0
@@ -283,7 +283,7 @@ PY
 import sys
 from hermes02 import adapter as A
 A.on_aprovar(sys.argv[1], owner_id="424242", chat_id="424242", bot_id="999",
-             profile="default", session_id="vm", fresh_native=True)
+             profile="default", session_id="vm", fresh_native=True, update_id="upd-"+sys.argv[1])
 PY
     sleep 3
     N2="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null | grep -c "^rt_$AID")"
@@ -309,7 +309,7 @@ PY
 import sys
 from hermes02 import adapter as A
 print(A.on_aprovar(sys.argv[1], owner_id="999999", chat_id="999999", bot_id="999",
-                   profile="default", session_id="vmws", fresh_native=True))
+                   profile="default", session_id="vmws", fresh_native=True, update_id="upd-"+sys.argv[1]))
 PY
 )"
     sleep 3
@@ -345,7 +345,7 @@ PY
 import sys
 from hermes02 import adapter as A
 A.on_aprovar(sys.argv[1], owner_id="424242", chat_id="424242", bot_id="999",
-             profile="default", session_id="vm2", fresh_native=True)
+             profile="default", session_id="vm2", fresh_native=True, update_id="upd-"+sys.argv[1])
 PY
     OK2=0
     for _ in $(seq 1 30); do
@@ -436,7 +436,15 @@ p=sum(1 for c in rows if c["status"]=="pass")
 f=sum(1 for c in rows if c["status"]=="fail")
 s=sum(1 for c in rows if c["status"]=="skip")
 req=[c for c in rows if c["status"]!="skip"]
-ok=all(c["status"]=="pass" for c in req) and len(req)>0
+# explicit REQUIRED set (opus/codex): a skipped/missing/errored required check FAILS the gate
+# (previously skips were dropped, so a skipped positive control could still pass).
+REQUIRED={"install_script","rootless_ping","positive_control","pc_hash_join",
+          "replay_no_double","wrong_sender_denied","socket_denial","collector_outage",
+          "reboot_survives","reboot_no_reexec","audit_chain_reboot","idempotent_rerun"}
+by_id={c["case_id"]:c["status"] for c in rows}
+missing=sorted(REQUIRED-set(by_id))
+notpass=sorted(k for k in REQUIRED if by_id.get(k)!="pass")
+ok=(not missing and not notpass)
 try:
     git=subprocess.run(["git","rev-parse","HEAD"],capture_output=True,text=True)
     sha=git.stdout.strip() or "unknown"

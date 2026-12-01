@@ -33,8 +33,8 @@ from hermes02.registrar import AuditEvent, Registrar
 #   CHAT_ID  = TELEGRAM_HOME_CHANNEL (channel_directory.json: luandro dm)
 #   BOT_ID   = default-profile TELEGRAM_BOT_TOKEN id part (~/.hermes/.env)
 # The bot TOKEN stays in ~/.hermes/.env and is never read here.
-BROKER_PATH = Path(os.environ.get("HERMES02_BROKER", str(Path.home() / ".local" / "share" / "hermes02" / "broker.json")))
-REGISTRAR_PATH = Path(os.environ.get("HERMES02_AUDIT", str(Path.home() / ".local" / "share" / "hermes02" / "audit.json")))
+BROKER_PATH = Path(os.environ.get("HERMES02_BROKER", "/var/lib/hermes02/broker.json"))
+REGISTRAR_PATH = Path(os.environ.get("HERMES02_AUDIT", "/var/lib/hermes02/audit/audit.json"))
 OWNER_ID = os.environ.get("HERMES02_OWNER_ID", "244055394")
 CHAT_ID = os.environ.get("HERMES02_CHAT_ID", "244055394")
 BOT_ID = os.environ.get("HERMES02_BOT_ID", "8673101426")
