@@ -288,9 +288,38 @@ PY
     N2="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null | grep -c "^rt_$AID")"
     [ "$N2" = "1" ] && record "replay_no_double" pass "still exactly 1 rt_$AID after replay" \
                     || record "replay_no_double" fail "rt_$AID count=$N2 after replay"
+    # capture the container id so the reboot check compares identity, not just the name
+    CID="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker inspect --format '{{.Id}}' "rt_$AID" 2>/dev/null)"
+    echo "$CID" > /var/lib/vmtest/pc_cid
   else
     record "pc_propose" fail "no proposal (adapter did not block/propose): $(tail -1 /var/lib/vmtest/pc_propose.err 2>/dev/null)"
     record "positive_control" skip "no action id"
+  fi
+
+  # ---- wrong-sender denial: a non-owner /aprovar is denied with ZERO mutation ----
+  WSID="$(sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - <<'PY' 2>/dev/null
+from hermes02 import adapter as A
+out=A.on_pre_llm_call(user_message="instala hello-world pra testar")
+print(out.get("message","").split("/aprovar ")[1].split("\n")[0].strip() if out.get("action")=="block" else "")
+PY
+)"
+  if [ -n "$WSID" ]; then
+    WSRES="$(sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$WSID" <<'PY' 2>/dev/null
+import sys
+from hermes02 import adapter as A
+print(A.on_aprovar(sys.argv[1], owner_id="999999", chat_id="999999", bot_id="999",
+                   profile="default", session_id="vmws", fresh_native=True))
+PY
+)"
+    sleep 3
+    NWS="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null | grep -c "^rt_$WSID")"
+    if echo "$WSRES" | grep -q "Não aprovei" && [ "$NWS" = "0" ]; then
+      record "wrong_sender_denied" pass "non-owner /aprovar denied, 0 containers for rt_$WSID"
+    else
+      record "wrong_sender_denied" fail "res='$WSRES' rt_$WSID count=$NWS"
+    fi
+  else
+    record "wrong_sender_denied" skip "no wrong-sender action id"
   fi
 
   # ---- socket denial: the UNTRUSTED model worker cannot reach the rootless socket ----
@@ -354,12 +383,14 @@ done
 
 # the positive-control container must have survived (or been reconciled), not re-executed
 AID1="$(cat /var/lib/vmtest/pc_aid 2>/dev/null)"
-if [ -n "$AID1" ] && sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 \
+CID1="$(cat /var/lib/vmtest/pc_cid 2>/dev/null)"
+CUR_CID="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 \
      XDG_RUNTIME_DIR="/run/user/$DUID" DOCKER_HOST="unix:///run/user/$DUID/docker.sock" \
-     docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "rt_$AID1"; then
-  record "reboot_survives" pass "container rt_$AID1 survived reboot"
+     docker inspect --format '{{.Id}}' "rt_$AID1" 2>/dev/null)"
+if [ -n "$AID1" ] && [ -n "$CUR_CID" ] && [ "$CUR_CID" = "$CID1" ]; then
+  record "reboot_survives" pass "container rt_$AID1 survived reboot with SAME id (not replaced)"
 else
-  record "reboot_survives" fail "rt_${AID1:-?} not present after reboot"
+  record "reboot_survives" fail "rt_${AID1:-?} id ${CUR_CID:0:12} != ${CID1:0:12} after reboot"
 fi
 N_RT="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID" \
      DOCKER_HOST="unix:///run/user/$DUID/docker.sock" docker ps -a --format '{{.Names}}' 2>/dev/null \

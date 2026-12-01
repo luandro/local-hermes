@@ -65,8 +65,14 @@ class Registrar:
 
     @contextlib.contextmanager
     def _locked(self):
-        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o660)
         try:
+            # best-effort: force group-writable regardless of umask (may be EPERM under a
+            # hardened unit; install.sh pre-creates the lock 0660). Never fatal.
+            try:
+                os.fchmod(fd, 0o660)
+            except OSError:
+                pass
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:

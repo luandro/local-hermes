@@ -68,7 +68,8 @@ def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
         bot_id="" if bot is None else str(bot),
         profile=str(ctx_kwargs.get("profile") or "default"),
         session_id=str(ctx_kwargs.get("session_id") or ""),
-        fresh_native=bool(ctx_kwargs.get("fresh_native")),  # set by the native adapter only
+        fresh_native=ctx_kwargs.get("fresh_native") is True,  # strict: only a real native verdict
+        update_ref=str(ctx_kwargs.get("update_id") or ""),    # trusted ingress update id (evidence)
     )
 
 

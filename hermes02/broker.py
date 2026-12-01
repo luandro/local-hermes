@@ -53,6 +53,7 @@ class Provenance:
     profile: str
     session_id: str
     fresh_native: bool          # a real inbound message/callback, not reconstructed
+    update_ref: str = ""        # trusted ingress update id (evidence linkage; not auth)
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,13 @@ class Broker:
         # data file before replace and the parent dir after, before releasing.
         fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o660)
         try:
+            # best-effort: force group-writable regardless of umask. May be EPERM under a
+            # hardened unit (no CAP_FOWNER); install.sh pre-creates the lock 0660, so this
+            # is belt-and-suspenders, never fatal.
+            try:
+                os.fchmod(fd, 0o660)
+            except OSError:
+                pass
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
@@ -178,6 +186,10 @@ class Broker:
     def approve(self, action_id: str, prov: Provenance) -> None:
         if not prov.fresh_native:
             raise BrokerError("approval requires a fresh native owner message")
+        # the signer identity must be complete: a missing bot id cannot mint a grant
+        # (codex P1: owner/chat alone were accepted with an empty bot).
+        if not prov.owner_id or not prov.chat_id or not prov.bot_id:
+            raise BrokerError("approval requires full owner/chat/bot identity")
         # blocker #2: authorize ONLY the configured owner in the configured private
         # chat. A caller-asserted identity that doesn't match config is refused, so a
         # model tool / local command path cannot mint a grant by faking Provenance.
@@ -200,6 +212,10 @@ class Broker:
                 "owner_id": prov.owner_id, "chat_id": prov.chat_id, "bot_id": prov.bot_id,
                 "profile": prov.profile, "session_id": prov.session_id,
                 "expiry": now + _APPROVAL_TTL_S,
+                # durable approval evidence in the SAME write as the grant (codex P1:
+                # closes the dual-write gap — the grant is the authoritative approval record;
+                # the audit "approval" event is a projection reconciled from it).
+                "approved_at": now, "update_ref": prov.update_ref,
             }
             self._write(data)
 
@@ -218,21 +234,26 @@ class Broker:
         if not self.owner_id or not self.chat_id:
             return out
         for action_id, g in data["grants"].items():
-            if action_id in data["spent"]:
+            try:
+                if action_id in data["spent"]:
+                    continue
+                if now >= g.get("expiry", 0):   # reject AT the expiry boundary (>= not >)
+                    continue
+                if g.get("owner_id") != self.owner_id or g.get("chat_id") != self.chat_id:
+                    continue
+                if action_id not in data["pending"]:
+                    continue
+                out.append({
+                    "action_id": action_id,
+                    "action_hash": g["action_hash"],
+                    "owner_id": g["owner_id"], "chat_id": g["chat_id"],
+                    "bot_id": g["bot_id"], "profile": g["profile"],
+                    "session_id": g["session_id"],
+                })
+            except Exception:
+                # isolate a malformed record so it can't stall every later valid grant
+                # (codex P1: enumeration projected the full list before per-item handling).
                 continue
-            if now >= g.get("expiry", 0):   # reject AT the expiry boundary (>= not >)
-                continue
-            if g.get("owner_id") != self.owner_id or g.get("chat_id") != self.chat_id:
-                continue
-            if action_id not in data["pending"]:
-                continue
-            out.append({
-                "action_id": action_id,
-                "action_hash": g["action_hash"],
-                "owner_id": g["owner_id"], "chat_id": g["chat_id"],
-                "bot_id": g["bot_id"], "profile": g["profile"],
-                "session_id": g["session_id"],
-            })
         return out
 
     def spent_actions(self) -> list[dict]:

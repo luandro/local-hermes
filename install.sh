@@ -69,6 +69,10 @@ hermes02_deploy(){
   $SUDO install -d -m 2770 -o hermes-dispatch -g hermes02 /var/lib/hermes02
   # audit log: collector owns, group-writable (dispatcher appends via group)
   $SUDO install -d -m 2770 -o hermes-collector -g hermes02 /var/lib/hermes02/audit
+  # pre-create STABLE lock files at 0660 (group hermes02) so the first service uid to start
+  # can't create them 0600 (umask) and exclude the others (codex P1 blocker).
+  $SUDO install -m 0660 -o hermes-dispatch -g hermes02 /dev/null /var/lib/hermes02/broker.json.lock
+  $SUDO install -m 0660 -o hermes-collector -g hermes02 /dev/null /var/lib/hermes02/audit/audit.json.lock
   # deploy units (worker sandbox, broker-dispatcher, collector, corpus timer)
   $SUDO install -m 0644 "$DIR/deploy/hermes02-dispatcher.service"  /etc/systemd/system/ 2>/dev/null || true
   $SUDO install -m 0644 "$DIR/deploy/hermes02-collector.service"   /etc/systemd/system/ 2>/dev/null || true
