@@ -51,11 +51,21 @@ def _registrar() -> Registrar:
 
 
 def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
-    """Capture provenance from the TRUSTED gateway context (never from model text)."""
+    """Capture provenance from the TRUSTED gateway context (never from model text).
+
+    FAIL-CLOSED (codex P1 blocker): identity is taken ONLY from the trusted update; it is
+    NEVER defaulted to the configured owner/chat/bot. If the gateway does not supply
+    owner_id/chat_id/bot_id AND a fresh_native verdict, the resulting Provenance cannot
+    satisfy approve() (empty owner/chat -> mismatch; fresh_native=False -> rejected), so a
+    caller that cannot prove trusted origin cannot mint a grant.
+    """
+    owner = ctx_kwargs.get("owner_id")
+    chat = ctx_kwargs.get("chat_id")
+    bot = ctx_kwargs.get("bot_id")
     return Provenance(
-        owner_id=str(ctx_kwargs.get("owner_id") or OWNER_ID),
-        chat_id=str(ctx_kwargs.get("chat_id") or CHAT_ID),
-        bot_id=str(ctx_kwargs.get("bot_id") or BOT_ID),
+        owner_id="" if owner is None else str(owner),
+        chat_id="" if chat is None else str(chat),
+        bot_id="" if bot is None else str(bot),
         profile=str(ctx_kwargs.get("profile") or "default"),
         session_id=str(ctx_kwargs.get("session_id") or ""),
         fresh_native=bool(ctx_kwargs.get("fresh_native")),  # set by the native adapter only

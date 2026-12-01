@@ -39,11 +39,18 @@ def _prov_from_grant(g: dict) -> Provenance:
 
 
 def drain(broker: Broker, disp: Dispatcher) -> list[str]:
-    """Execute every currently-granted action once. Returns the per-action status lines."""
+    """Execute every currently-granted action once. Returns the per-action status lines.
+
+    Each grant is isolated: a single malformed/failing grant is recorded and skipped so it
+    cannot block later valid grants (codex P1 risk: one bad record stalled the whole pass).
+    """
     lines = []
     for g in broker.granted_actions():
-        res = disp.dispatch(g["action_id"], g["action_hash"], _prov_from_grant(g))
-        lines.append(f"{g['action_id']} -> {res.status}")
+        try:
+            res = disp.dispatch(g["action_id"], g["action_hash"], _prov_from_grant(g))
+            lines.append(f"{g['action_id']} -> {res.status}")
+        except Exception as e:  # isolate per-item; never let one grant abort the drain
+            lines.append(f"{g.get('action_id', '?')} -> error: {e}")
     return lines
 
 

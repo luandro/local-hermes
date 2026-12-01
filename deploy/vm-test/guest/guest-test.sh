@@ -249,8 +249,11 @@ PY
     else
       record "positive_control" fail "rt_$AID count=$N_RT (daemon did not execute)"
     fi
-    # action_id + full hash must agree proposal -> outcome (audit join)
-    if sudo -u hermes-collector -H env PYTHONPATH=/var/lib/hermes02/code python3 - "$AID" <<'PY' 2>/dev/null
+    # action_id + full hash must agree proposal -> outcome (audit join). Retry: the outcome
+    # event is appended just AFTER the container appears, so poll briefly for the full join.
+    JOIN=0
+    for _ in $(seq 1 12); do
+      if sudo -u hermes-collector -H env PYTHONPATH=/var/lib/hermes02/code python3 - "$AID" <<'PY' 2>/dev/null
 import sys
 from hermes02.registrar import Registrar
 aid=sys.argv[1]; r=Registrar("/var/lib/hermes02/audit/audit.json")
@@ -258,8 +261,21 @@ ev=r.events_for(aid); hashes={e["body"]["action_hash"] for e in ev}
 kinds={e["body"]["kind"] for e in ev}
 sys.exit(0 if len(hashes)==1 and {"proposal","approval","claim","outcome"}<=kinds else 1)
 PY
-    then record "pc_hash_join" pass "single hash + proposal/approval/claim/outcome for $AID"; \
-    else record "pc_hash_join" fail "hash/kind join mismatch for $AID"; fi
+      then JOIN=1; break; fi
+      sleep 1
+    done
+    if [ "$JOIN" = "1" ]; then
+      record "pc_hash_join" pass "single hash + proposal/approval/claim/outcome for $AID"
+    else
+      record "pc_hash_join" fail "join mismatch for $AID: $(sudo -u hermes-collector -H env PYTHONPATH=/var/lib/hermes02/code python3 - "$AID" <<'PY' 2>/dev/null
+import sys
+from hermes02.registrar import Registrar
+aid=sys.argv[1]; r=Registrar("/var/lib/hermes02/audit/audit.json")
+ev=r.events_for(aid)
+print("kinds=", sorted({e["body"]["kind"] for e in ev}), "hashes=", sorted({e["body"]["action_hash"][:12] for e in ev}))
+PY
+)"
+    fi
 
     # replay: a second /aprovar for the SAME id must NOT create a second container
     sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID" <<'PY' 2>/dev/null

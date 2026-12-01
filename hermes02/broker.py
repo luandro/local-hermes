@@ -220,7 +220,7 @@ class Broker:
         for action_id, g in data["grants"].items():
             if action_id in data["spent"]:
                 continue
-            if now > g.get("expiry", 0):
+            if now >= g.get("expiry", 0):   # reject AT the expiry boundary (>= not >)
                 continue
             if g.get("owner_id") != self.owner_id or g.get("chat_id") != self.chat_id:
                 continue
@@ -266,7 +266,7 @@ class Broker:
                 raise BrokerError("no grant for that action (owner must approve first)")
             if action_id in data["spent"]:
                 raise BrokerError("already claimed/spent (replay blocked)")
-            if time.time() > g["expiry"]:
+            if time.time() >= g["expiry"]:    # reject AT the expiry boundary (>= not >)
                 raise BrokerError("grant expired")
             if (g["owner_id"], g["chat_id"], g["bot_id"], g["profile"], g["session_id"]) != \
                (prov.owner_id, prov.chat_id, prov.bot_id, prov.profile, prov.session_id):

@@ -58,6 +58,36 @@ class AdapterTest(unittest.TestCase):
         out = A.on_pre_tool_call("shell", {"command": "selfhost-install jellyfin"})
         self.assertEqual(out["action"], "block")
 
+    def test_missing_provenance_is_denied_not_defaulted(self):
+        # codex P1 blocker: identity must come from the trusted ctx, NEVER defaulted to the
+        # configured owner/chat. A caller that omits owner/chat (or fresh_native) cannot mint.
+        out = A.on_pre_llm_call(user_message="instala jellyfin")
+        aid = out["message"].split("/aprovar ")[1].split("\n")[0].strip()
+        # fresh_native present but owner/chat MISSING -> must be denied (not defaulted)
+        r1 = A.on_aprovar(aid, fresh_native=True)
+        self.assertIn("Não aprovei", r1)
+        # owner/chat present but fresh_native MISSING -> denied
+        r2 = A.on_aprovar(aid, owner_id="owner1", chat_id="chat1", bot_id="bot1")
+        self.assertIn("Não aprovei", r2)
+        # wrong owner -> denied
+        r3 = A.on_aprovar(aid, owner_id="attacker", chat_id="chat1", bot_id="bot1",
+                          fresh_native=True)
+        self.assertIn("Não aprovei", r3)
+        # the genuine owner still approves
+        r4 = A.on_aprovar(aid, owner_id="owner1", chat_id="chat1", bot_id="bot1",
+                          profile="default", session_id="s1", fresh_native=True)
+        self.assertIn("Aprovado", r4)
+
+    def test_registrar_shared_group_writable(self):
+        # codex P1 blocker: the audit log must be group-writable so gateway+dispatcher append
+        # and the collector reads; init must be race-safe under the lock.
+        import os
+        reg = A._registrar()
+        mode = os.stat(A.REGISTRAR_PATH).st_mode & 0o777
+        self.assertEqual(mode, 0o660)
+        lock_mode = os.stat(str(A.REGISTRAR_PATH) + ".lock").st_mode & 0o777
+        self.assertEqual(lock_mode, 0o660)
+
 
 if __name__ == "__main__":
     unittest.main()

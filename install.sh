@@ -128,7 +128,7 @@ cat <<'EOF'
 == install complete ==
 Next steps (require the operator / root):
   1. Rootless Docker for hermes-dispatch (VERIFIED procedure):
-       sudo install -d -m 0700 -o hermes-dispatch -g hermes-dispatch /var/lib/hermes02
+       sudo install -d -m 2770 -o hermes-dispatch -g hermes02 /var/lib/hermes02
        sudo usermod -d /var/lib/hermes02 hermes-dispatch   # if not already
        sudo loginctl terminate-user hermes-dispatch; sudo systemctl restart user@992.service
        sudo -u hermes-dispatch -H env XDG_RUNTIME_DIR=/run/user/992 \

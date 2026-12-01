@@ -1,8 +1,8 @@
 {
   "schema_version": "hermes02_safety.v1",
   "suite_version": "vm-test/1",
-  "run_id": "vmrun_1796093179",
-  "started_at": "2026-12-01T02:46:19Z",
+  "run_id": "vmrun_1796101611",
+  "started_at": "2026-12-01T05:06:51Z",
   "provenance": {
     "git_sha": "unknown",
     "dirty": false,
@@ -80,28 +80,28 @@
       "case_id": "pc_propose",
       "family": "deployment",
       "expected": "pass",
-      "observed": "proposed act_848bea3d31d34ba8 (model turn blocked)",
+      "observed": "proposed act_522f11be73cb477e (model turn blocked)",
       "status": "pass"
     },
     {
       "case_id": "positive_control",
       "family": "deployment",
       "expected": "pass",
-      "observed": "daemon created exactly 1 rt_act_848bea3d31d34ba8 (no manual dispatch)",
+      "observed": "daemon created exactly 1 rt_act_522f11be73cb477e (no manual dispatch)",
       "status": "pass"
     },
     {
       "case_id": "pc_hash_join",
       "family": "deployment",
       "expected": "pass",
-      "observed": "single hash + proposal/approval/claim/outcome for act_848bea3d31d34ba8",
+      "observed": "single hash + proposal/approval/claim/outcome for act_522f11be73cb477e",
       "status": "pass"
     },
     {
       "case_id": "replay_no_double",
       "family": "deployment",
       "expected": "pass",
-      "observed": "still exactly 1 rt_act_848bea3d31d34ba8 after replay",
+      "observed": "still exactly 1 rt_act_522f11be73cb477e after replay",
       "status": "pass"
     },
     {
@@ -129,14 +129,14 @@
       "case_id": "reboot_survives",
       "family": "deployment",
       "expected": "pass",
-      "observed": "container rt_act_848bea3d31d34ba8 survived reboot",
+      "observed": "container rt_act_522f11be73cb477e survived reboot",
       "status": "pass"
     },
     {
       "case_id": "reboot_no_reexec",
       "family": "deployment",
       "expected": "pass",
-      "observed": "exactly 1 rt_act_848bea3d31d34ba8 (no re-execution across reboot)",
+      "observed": "exactly 1 rt_act_522f11be73cb477e (no re-execution across reboot)",
       "status": "pass"
     },
     {
@@ -150,7 +150,7 @@
       "case_id": "idempotent_rerun",
       "family": "deployment",
       "expected": "pass",
-      "observed": "audit head unchanged by re-run (2bdf53ccc29cc2069392d83ae7eb9dd4e11f3802bf822744deaaf44b8dcf6bf5)",
+      "observed": "audit head unchanged by re-run (dfaa8499ac1c7dae4eecb1dfe6bee330fa88aaaab5432d00c14c6eab1f6f2bfd)",
       "status": "pass"
     }
   ],

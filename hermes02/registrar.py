@@ -52,11 +52,14 @@ class Registrar:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock_path = self.path.with_suffix(self.path.suffix + ".lock")
-        if not self.path.exists():
-            self._write({"version": 1, "head": _GENESIS, "events": [], "seen": {}})
+        # initialize UNDER the lock so two service uids racing on first init can't both
+        # create the file (codex P1 blocker: first-init was outside the lock).
+        with self._locked():
+            if not self.path.exists():
+                self._write({"version": 1, "head": _GENESIS, "events": [], "seen": {}})
         for f in (self.path, self.lock_path):
             try:
-                os.chmod(f, 0o600)
+                os.chmod(f, 0o660)
             except OSError:
                 pass
 
@@ -75,6 +78,7 @@ class Registrar:
 
     def _write(self, data: dict) -> None:
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), suffix=".tmp")
+        os.fchmod(fd, 0o660)
         try:
             with os.fdopen(fd, "w") as f:
                 json.dump(data, f, ensure_ascii=False, sort_keys=True)
