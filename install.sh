@@ -86,11 +86,15 @@ except Exception:
     print("[warn] PyYAML missing; enable plugins.enabled += ['hermes02.adapter'] manually"); raise SystemExit(0)
 p=os.environ["HERMES_CFG"]; c=yaml.safe_load(open(p)) or {}
 en=c.setdefault("plugins",{}).setdefault("enabled",[])
+# enable the HERMES-02 adapter (broker-backed, single approval path)
 if "hermes02.adapter" not in en:
     en.append("hermes02.adapter")
+# DISABLE the legacy session/slug grant plugin so there is exactly ONE approval path
+en=[x for x in en if "install-approval" not in str(x)]
+c["plugins"]["enabled"]=en
 # single-bot: the gateway is the signer (owner/chat set from verified config at deploy)
 yaml.safe_dump(c, open(p,"w"), sort_keys=False, allow_unicode=True)
-print("[ok] enabled hermes02.adapter in", p)
+print("[ok] enabled hermes02.adapter, disabled legacy install-approval in", p)
 PY
 }
 
@@ -103,13 +107,19 @@ enable_adapter
 cat <<'EOF'
 
 == install complete ==
-Next steps (require the operator):
-  1. As hermes-dispatch, initialize rootless Docker:
-       sudo -iu hermes-dispatch  (or: machinectl shell hermes-dispatch@)
-       dockerd-rootless-setuptool.sh install
-       docker context ls        # confirm the rootless socket
-  2. Set OWNER_ID / CHAT_ID / BOT_ID in hermes02/adapter.py from VERIFIED config,
-     then: sudo systemctl enable --now hermes02-collector hermes02-dispatcher
-  3. Rotate the provider credential previously exposed in ~/.hermes/config.yaml.
-  4. Test-bot install + attack traces before enabling live execution (see DEPLOY.md).
+Next steps (require the operator / root):
+  1. Rootless Docker for hermes-dispatch (VERIFIED procedure):
+       sudo install -d -m 0700 -o hermes-dispatch -g hermes-dispatch /var/lib/hermes02
+       sudo usermod -d /var/lib/hermes02 hermes-dispatch   # if not already
+       sudo loginctl terminate-user hermes-dispatch; sudo systemctl restart user@992.service
+       sudo -u hermes-dispatch -H env XDG_RUNTIME_DIR=/run/user/992 \
+         DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/992/bus \
+         systemctl --user enable --now docker.service
+       # verify (as hermes-dispatch): DOCKER_HOST=unix:///run/user/992/docker.sock docker ps
+  2. Put in /etc/hermes02/dispatcher.env:
+       DOCKER_HOST=unix:///run/user/992/docker.sock
+       HERMES02_OWNER_ID / HERMES02_CHAT_ID / HERMES02_BOT_ID (from verified config)
+  3. sudo systemctl enable --now hermes02-collector hermes02-dispatcher
+  4. ROTATE the provider API keys in custom_providers (~/.hermes/config.yaml) — exposed.
+  5. Test-bot install + attack traces before live use (see DEPLOY.md).
 EOF
