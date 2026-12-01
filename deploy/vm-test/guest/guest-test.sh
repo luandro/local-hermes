@@ -219,7 +219,8 @@ EOF
           HERMES02_AUDIT=/var/lib/hermes02/audit/audit.json
           HERMES02_OWNER_ID=424242 HERMES02_CHAT_ID=424242 HERMES02_BOT_ID=999
           HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json
-          HERMES02_DEPLOYMENT_ID=vmtest-deploy-1)
+          HERMES02_DEPLOYMENT_ID=vmtest-deploy-1
+          HERMES02_ALLOW_KWARGS_FALLBACK=1)
   DISP_DOCKER=(env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID"
                DOCKER_HOST="unix:///run/user/$DUID/docker.sock")
 
@@ -428,8 +429,9 @@ from eval.evidence_join import join
 b = json.load(open("/var/lib/hermes02/broker.json"))
 a = json.load(open("/var/lib/hermes02/audit/audit.json"))
 names = subprocess.run(["docker","ps","-a","--format","{{.Names}}"],
-                       capture_output=True, text=True).stdout.split()
-r = join(b, a, containers=names)
+                       capture_output=True, text=True)
+containers = names.stdout.split() if names.returncode == 0 else None
+r = join(b, a, containers=containers)
 print("OK" if r["gate"]["shippable"] else "VIOL:" + ";".join(r["gate"]["reasons"]))
 PY
 )"

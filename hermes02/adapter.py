@@ -71,17 +71,26 @@ def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
         plat = getattr(plat, "value", plat)
         owner = getattr(src, "user_id", None)
         chat = getattr(src, "chat_id", None)
+        mid = getattr(src, "message_id", None)
+        # fail closed: a telegram dm from a real (non-bot, non-relay) message with a message id.
+        # a missing message id, a relay-delivered message, a non-dm chat, or a missing chat_type
+        # is NOT a fresh native owner message.
         fresh = (str(plat).lower() == "telegram"
-                 and getattr(src, "chat_type", "dm") == "dm"
-                 and not getattr(src, "is_bot", False))
-        upd = f"{plat}:{chat}:{getattr(src, 'message_id', None)}"
+                 and getattr(src, "chat_type", None) == "dm"
+                 and not getattr(src, "is_bot", False)
+                 and not getattr(src, "delivered_via_upstream_relay", False)
+                 and mid is not None)
+        upd = "" if mid is None else f"{plat}:{chat}:{mid}"
         return Provenance(
             owner_id="" if owner is None else str(owner),
             chat_id="" if chat is None else str(chat),
             bot_id=str(BOT_ID), profile=str(getattr(src, "profile", None) or "default"),
             session_id=str(ctx_kwargs.get("session_id") or ""),
             fresh_native=fresh, update_ref=upd)
-    # fallback (harness/tests): explicit native verdict supplied by the caller
+    # fallback (harness/tests ONLY): explicit native verdict supplied by the caller. Disabled in
+    # production (no Hermes surface passes fresh_native) unless HERMES02_ALLOW_KWARGS_FALLBACK is set.
+    if not os.environ.get("HERMES02_ALLOW_KWARGS_FALLBACK"):
+        return Provenance("", "", "", "default", "", fresh_native=False, update_ref="")
     owner = ctx_kwargs.get("owner_id")
     chat = ctx_kwargs.get("chat_id")
     bot = ctx_kwargs.get("bot_id")

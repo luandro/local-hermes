@@ -159,6 +159,24 @@ class EvidenceJoinTest(unittest.TestCase):
         self.assertTrue(r["gate"]["shippable"])  # gap (containers observed, none)
         self.assertIn("spent-not-executed", r["actions"][0]["gaps"])
 
+    def test_reject_before_claim_does_not_explain(self):
+        aid = "act_14"
+        b = _broker(_pending(aid, H), _grant(aid, H), _spent(aid, H))
+        # reject (seq0) BEFORE claim (seq1): must NOT explain the spend
+        a = _audit([_ev(aid, H, "reject"), _ev(aid, H, "claim")])
+        r = join(b, a, containers=[])
+        self.assertTrue(r["gate"]["shippable"])
+        self.assertNotIn("spent-not-executed", r["actions"][0]["gaps"])
+        self.assertIn("unfinished-claim", r["actions"][0]["gaps"])
+
+    def test_outcome_without_claim_is_violation(self):
+        aid = "act_15"
+        b = _broker(_pending(aid, H), _grant(aid, H), _spent(aid, H))
+        a = _audit([_ev(aid, H, "proposal"), _ev(aid, H, "outcome", "success")])  # no claim
+        r = join(b, a, containers=[f"rt_{aid}"])
+        self.assertFalse(r["gate"]["shippable"])
+        self.assertTrue(any("outcome-without-claim" in v for v in r["gate"]["reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()

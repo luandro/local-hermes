@@ -5,6 +5,7 @@ Stdlib only, temp broker/registrar via monkeypatched paths. HERMES-02 adapter.
 Run: python3 -m unittest hermes02.test_adapter
 """
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from hermes02 import adapter as A
 
 class AdapterTest(unittest.TestCase):
     def setUp(self):
+        os.environ["HERMES02_ALLOW_KWARGS_FALLBACK"] = "1"  # harness/tests use explicit kwargs
         self.d = Path(tempfile.mkdtemp())
         A.BROKER_PATH = self.d / "broker.json"
         A.REGISTRAR_PATH = self.d / "audit.json"

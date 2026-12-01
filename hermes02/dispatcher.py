@@ -59,19 +59,19 @@ class Dispatcher:
         except BrokerError as e:
             self._log_reject(action_id, claimed_hash, e.reason)
             return DispatchResult(action_id, "rejected", {"reason": str(e)})
-        # 2. defense in depth: re-verify the frozen hash
-        if not verify_frozen(frozen):
-            self._log_outcome(action_id, frozen.action_hash, "failed",
-                              {"reason": "frozen hash self-check failed"})
-            return DispatchResult(action_id, "failed", {"reason": "hash self-check failed"})
-        # 3. record the claim BEFORE the held check and the side effect (durability for
-        # reconciliation; opus P2: a target-held reject must still have a claim event so the
-        # evidence join doesn't mistake a spent-but-never-ran action for an execution).
+        # 2. record the claim BEFORE the self-check, held check, and side effect (durability for
+        # reconciliation; opus P2: every outcome path — self-check fail, held reject, execute —
+        # must have a claim event so the evidence join never sees an outcome without a claim).
         runtime_label = "rt_" + action_id
         self.registrar.append(AuditEvent(
             event_id=f"{action_id}:claim", action_id=action_id,
             action_hash=frozen.action_hash, kind="claim",
             detail={"runtime_label": runtime_label}))
+        # 3. defense in depth: re-verify the frozen hash
+        if not verify_frozen(frozen):
+            self._log_outcome(action_id, frozen.action_hash, "failed",
+                              {"reason": "frozen hash self-check failed"})
+            return DispatchResult(action_id, "failed", {"reason": "hash self-check failed"})
         # 4. refuse if the target is on hold (a prior indeterminate outcome)
         target = frozen.manifest.get("target")
         if target and self.broker.is_held(target):
