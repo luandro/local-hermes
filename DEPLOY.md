@@ -79,3 +79,16 @@ chain_ok: True
 ```
 Signer identity (from verified ~/.hermes config): chat 244055394, bot 8673101426.
 Enable the daemons: `sudo systemctl enable --now hermes02-collector hermes02-dispatcher`.
+
+## ✅ REAL END-TO-END VERIFIED (2026-11-30, nginx via live catalog)
+Full chain proven with a REAL catalog service (nginx), as hermes-dispatch against rootless Docker:
+```
+proposed: act_dedc9875e8e84de1
+approve: Aprovado: act_dedc9875e8e84de1. O despachante pode executar agora.
+DISPATCH: success {'container_id': '47ab95d7...', 'name': 'rt_act_dedc9875e8e84de1'}
+REPLAY: rejected
+CHAIN_OK: True
+```
+Live catalog (1303 entries, 38 verified) staged to /var/lib/hermes02/catalog (HERMES02_CATALOG).
+KNOWN LIMITATION: catalog images use mutable tags (no @sha256); manifest records mutable_tag:true.
+Operator should digest-pin entries before production.
