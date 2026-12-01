@@ -435,7 +435,10 @@ from pathlib import Path
 from eval.evidence_join import validate_streams
 b = json.load(open("/var/lib/hermes02/broker.json"))
 vs = validate_streams(Path("/var/lib/hermes02/evidence"), broker=b, forbidden=["424242","999999"])
-print("OK" if not vs["violations"] else "VIOL:" + ";".join(vs["violations"]))
+# a FRESH run must never crash: any grant/approval gap is a failure, not just a violation
+fatal = list(vs["violations"]) + [g for g in vs["gaps"]
+        if g.startswith("grant-") or g.startswith("approval-evidence-")]
+print("OK" if not fatal else "VIOL:" + ";".join(fatal))
 PY
 )"
 if [ "$EV" = "OK" ]; then

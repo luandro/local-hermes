@@ -38,11 +38,12 @@ proves the full code path through the installed dispatcher + rootless Docker wit
 
 ## F-OPEN-3 — Evidence stream is append-only, not tamper-evident (OPEN, opus step-3 #3)
 The stream has no hash chain and no index of which stream files exist; the dir is 2770
-group-writable, so a `hermes02` member could unlink a whole `gateway.<epoch>.jsonl` undetected.
-The whole-file rewrite threat is moved, not closed. Mitigation options recorded for a later step:
-reword the docstring (done — it says "append-only", not "tamper-evident") and/or have each
-`stream_open` record the previous epoch of the same producer. The broker grant + audit chain
-remain the authoritative tamper-evident record.
+group-writable, so a `hermes02` member could unlink a whole `gateway.<epoch>.jsonl` OR truncate
+its tail (removing the gateway approval) undetected. The whole-file rewrite / tail-truncation
+threat is moved, not closed. Mitigation options recorded for a later step: reword the docstring
+(done — it says "append-only", not "tamper-evident") and/or have each `stream_open` record the
+previous epoch + head of the same producer. The broker grant + audit chain remain the authoritative
+tamper-evident record.
 
 ## Step-3 review fixes applied (2026-12-01, opus review of fe48efb)
 - #1/#2: `repair_projections` + the dispatcher pre-claim gate now check existence by MEANING
