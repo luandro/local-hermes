@@ -85,6 +85,34 @@ class BrokerTest(unittest.TestCase):
         with self.assertRaises(BrokerError):
             b3.claim(pa.action_id, pa.frozen.action_hash, _owner())  # spent persisted
 
+    def test_granted_actions_lists_approved_unspent(self):
+        # the dispatcher's queue: an approved, unspent grant is listed with its provenance
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner())
+        g = self.b.granted_actions()
+        self.assertEqual(len(g), 1)
+        self.assertEqual(g[0]["action_id"], pa.action_id)
+        self.assertEqual(g[0]["action_hash"], pa.frozen.action_hash)
+        self.assertEqual((g[0]["owner_id"], g[0]["chat_id"], g[0]["session_id"]),
+                         ("owner1", "chat1", "sess1"))
+
+    def test_granted_actions_excludes_unspent_and_spent(self):
+        # a proposed-but-unapproved action is NOT queued
+        pa = self._propose()
+        self.assertEqual(self.b.granted_actions(), [])
+        # after approval it IS queued; after claim (spent) it is NOT
+        self.b.approve(pa.action_id, _owner())
+        self.assertEqual(len(self.b.granted_actions()), 1)
+        self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
+        self.assertEqual(self.b.granted_actions(), [])
+
+    def test_granted_actions_fail_closed_on_config_change(self):
+        # a grant must not survive an owner/chat reconfiguration
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner())
+        b2 = Broker(self.tmp, owner_id="DIFFERENT", chat_id="DIFFERENT")
+        self.assertEqual(b2.granted_actions(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

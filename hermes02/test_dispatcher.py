@@ -106,6 +106,33 @@ class DispatcherTest(unittest.TestCase):
         self.assertTrue(self.reg.verify_chain())
 
 
+class DrainTest(unittest.TestCase):
+    """The run_dispatcher service loop: drain() executes owner-approved grants with no
+    manual dispatch call — the P0 positive control at the unit level."""
+
+    def test_drain_executes_approved_once(self):
+        from hermes02.run_dispatcher import drain
+        d = Path(tempfile.mkdtemp())
+        b = Broker(d / "broker.json", owner_id="o1", chat_id="c1")
+        reg = Registrar(d / "audit.json")
+        ex = FakeExec()
+        disp = Dispatcher(b, reg, ex)
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       _RESOLVE, _RENDER)
+        # not yet approved -> drain is a no-op
+        self.assertEqual(drain(b, disp), [])
+        self.assertEqual(len(ex.ran), 0)
+        # owner approves (the inbound /aprovar) -> the NEXT drain executes it, no manual call
+        b.approve(pa.action_id, _prov())
+        lines = drain(b, disp)
+        self.assertEqual(lines, [f"{pa.action_id} -> success"])
+        self.assertEqual(list(ex.ran.values()), ["x"])
+        # a second drain is a no-op (single-use)
+        self.assertEqual(drain(b, disp), [])
+        self.assertEqual(len(ex.ran), 1)
+        self.assertTrue(reg.verify_chain())
+
+
 if __name__ == "__main__":
     unittest.main()
 

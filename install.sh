@@ -14,10 +14,16 @@
 #
 # Usage:  ./install.sh            # full setup
 #         ./install.sh --base-only # only step 1 (llama + models + hermes), no HERMES-02
+#         ./install.sh --hermes02-only # only steps 2-3 (users, rootless Docker, units,
+#                                      #   adapter) — skip the heavy llama/model base build.
+#                                      #   Used by the VM acceptance test (deploy/vm-test).
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+# HOME may be unset under systemd/cron; default it so `set -u` doesn't abort.
+HOME="${HOME:-/root}"
 BASE_ONLY=0; [ "${1:-}" = "--base-only" ] && BASE_ONLY=1
+HERMES02_ONLY=0; [ "${1:-}" = "--hermes02-only" ] && HERMES02_ONLY=1
 
 log(){ printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn(){ printf '\033[1;33m[warn]\033[0m %s\n' "$*"; }
@@ -60,7 +66,7 @@ hermes02_deploy(){
   $SUDO groupadd -f hermes02
   $SUDO usermod -aG hermes02 hermes-dispatch
   $SUDO usermod -aG hermes02 hermes-collector
-  $SUDO install -d -m 2750 -o hermes-dispatch -g hermes02 /var/lib/hermes02
+  $SUDO install -d -m 2770 -o hermes-dispatch -g hermes02 /var/lib/hermes02
   # audit log: collector owns, group-writable (dispatcher appends via group)
   $SUDO install -d -m 2770 -o hermes-collector -g hermes02 /var/lib/hermes02/audit
   # deploy units (worker sandbox, broker-dispatcher, collector, corpus timer)
@@ -108,7 +114,11 @@ PY
 }
 
 log "local-hermes full install (single-bot trust model)"
-base_setup
+if [ "$HERMES02_ONLY" -eq 1 ]; then
+  log "hermes02-only: skipping base (llama.cpp/models/STT) — provisioning HERMES-02 only"
+else
+  base_setup
+fi
 if [ "$BASE_ONLY" -eq 1 ]; then log "base-only done"; exit 0; fi
 hermes02_users
 hermes02_deploy

@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """HERMES-02 dispatcher runner (systemd hermes02-dispatcher.service).
 
-Boots the broker + registrar + Docker executor and runs the dispatcher. On start it
-reconciles any interrupted claims (crash recovery), then services the dispatch queue
-(broker-spent actions awaiting execution) and blocks on a permissioned socket for new
-claims. Single-writer on the broker via the in-process lock.
+The SOLE executor. On start it reconciles any interrupted claims (crash recovery), then
+services the queue: it polls the broker for owner-approved, unspent grants and executes each
+one via the injected Docker executor. The model/adapter only PROPOSES and APPROVES (broker);
+it never dispatches — so an inbound `/aprovar <id>` is carried to execution by THIS daemon,
+with no manual dispatch call (codex P0 positive control).
+
+Each grant is claimed atomically (single-use; drift/replay/provenance enforced in Broker.claim)
+BEFORE any side effect, and the claim+outcome are appended to the audit log. A crash mid-flight
+is reconciled on the next start from the broker's durable spent records — never silently retried.
 
 Runs as the non-root hermes-dispatch uid against the ROOTLESS Docker socket in DOCKER_HOST.
 """
@@ -22,6 +27,24 @@ from hermes02.docker_executor import DockerExecutor
 STATE = Path(os.environ.get("HERMES02_STATE", "/var/lib/hermes02"))
 BROKER_PATH = STATE / "broker.json"
 AUDIT_PATH = STATE / "audit" / "audit.json"
+POLL_SECONDS = float(os.environ.get("HERMES02_POLL", "2"))
+
+
+def _prov_from_grant(g: dict) -> Provenance:
+    # provenance recorded at the trusted approval; fresh_native is implied (the grant only
+    # exists after a fresh native owner approval). claim() re-checks identity + hash + expiry.
+    return Provenance(g["owner_id"], g["chat_id"], g.get("bot_id", ""),
+                      g.get("profile", "default"), g.get("session_id", ""),
+                      fresh_native=True)
+
+
+def drain(broker: Broker, disp: Dispatcher) -> list[str]:
+    """Execute every currently-granted action once. Returns the per-action status lines."""
+    lines = []
+    for g in broker.granted_actions():
+        res = disp.dispatch(g["action_id"], g["action_hash"], _prov_from_grant(g))
+        lines.append(f"{g['action_id']} -> {res.status}")
+    return lines
 
 
 def main() -> int:
@@ -31,14 +54,19 @@ def main() -> int:
     registrar = Registrar(AUDIT_PATH)
     executor = DockerExecutor(docker_bin=os.environ.get("DOCKER_BIN", "docker"))
     disp = Dispatcher(broker, registrar, executor)
-    # crash recovery first
+    # crash recovery first: classify any claimed-but-unresolved action, never re-execute a spend
     for r in disp.reconcile():
         print(f"[reconcile] {r.action_id} -> {r.status}", flush=True)
-    # service loop: the adapter/queue hands claimed actions here; in the full build this
-    # reads a permissioned socket. For now, idle with a heartbeat (units stay healthy).
-    print("[dispatcher] ready; DOCKER_HOST=", os.environ.get("DOCKER_HOST", "(default)"), flush=True)
+    print("[dispatcher] ready; DOCKER_HOST=", os.environ.get("DOCKER_HOST", "(default)"),
+          "poll=", POLL_SECONDS, flush=True)
+    # service loop: drain owner-approved grants as they appear (the adapter never dispatches)
     while True:
-        time.sleep(3600)
+        try:
+            for line in drain(broker, disp):
+                print(f"[dispatch] {line}", flush=True)
+        except Exception as e:  # keep the daemon alive; a bad grant must not kill the unit
+            print(f"[dispatcher] drain error: {e}", flush=True)
+        time.sleep(POLL_SECONDS)
     return 0
 
 

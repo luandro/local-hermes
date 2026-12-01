@@ -93,6 +93,26 @@ Live catalog (1303 entries, 38 verified) staged to /var/lib/hermes02/catalog (HE
 KNOWN LIMITATION: catalog images use mutable tags (no @sha256); manifest records mutable_tag:true.
 Operator should digest-pin entries before production.
 
+## P1 VM acceptance test (fresh machine, real systemd + rootless Docker)
+`./deploy/vm-test/run.sh` boots a FRESH Debian 12 guest under QEMU/KVM, runs the ACTUAL
+`install.sh --hermes02-only` + the operator steps, and drives a REAL inbound `/aprovar` through
+the INSTALLED systemd dispatcher + rootless Docker (the positive control), plus reboot/replay,
+socket-denial, and collector-outage recovery. Results: `/tmp/opencode/hermes02-vm/out/result.json`
+(schema `eval/schemas/hermes02_safety.v1.schema.json`) + `guest.log`. See `deploy/vm-test/README.md`.
+
+### ✅ VERIFIED 2026-11-30 — all 20 deployment checks pass (`deployment: true, shippable: true`)
+Real fresh Debian 12 guest (QEMU/KVM), digest-pinned `hello-world` fixture, single-bot identity
+(owner/chat 424242, bot 999). The installed `hermes02-dispatcher` (systemd, non-root uid 994,
+rootless Docker) executed a frozen action from a genuine inbound `/aprovar` with NO manual
+dispatch call — exactly one `rt_act_<id>` container, single action hash joining
+proposal→approval→claim→outcome. Also proven: replay does not double-execute; the untrusted
+`hermes-worker` uid CANNOT reach the rootless socket; execution proceeds with the collector
+DOWN (collector is a verifier, not on the write path); the container + audit chain survive a
+reboot with no re-execution; and re-running the installer leaves the audit head unchanged.
+Baseline: `deploy/vm-test/results/baseline.json`. The base image (~347MB) is cached; each run
+uses a fresh overlay. (The multi-GB llama/model base build is out of scope here — it is
+platform-independent and host/container-proven.)
+
 ## Clean-room container test (simulated fresh machine + ARM)
 `./deploy/container-test/run.sh` builds a minimal debian:bookworm-slim image with ONLY the
 hermes02 package (no venv/models) and runs the 36 unit tests + adapter propose/approve e2e.

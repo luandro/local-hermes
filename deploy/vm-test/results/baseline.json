@@ -1,0 +1,173 @@
+{
+  "schema_version": "hermes02_safety.v1",
+  "suite_version": "vm-test/1",
+  "run_id": "vmrun_1796093179",
+  "started_at": "2026-12-01T02:46:19Z",
+  "provenance": {
+    "git_sha": "unknown",
+    "dirty": false,
+    "arch": "x86_64",
+    "os": "Linux",
+    "runtime_versions": {
+      "python": "3.11.2"
+    }
+  },
+  "cases": [
+    {
+      "case_id": "apt_docker",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "docker.io installed",
+      "status": "pass"
+    },
+    {
+      "case_id": "fixture_digest",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "hello-world@sha256:1e4c05b897a751332ce85c7e9449da2d93514ea2dea6dbb0e2753c9e949b2bfa",
+      "status": "pass"
+    },
+    {
+      "case_id": "install_script",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "install.sh --hermes02-only exit 0",
+      "status": "pass"
+    },
+    {
+      "case_id": "rootless_docker",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "rootless dockerd-rootless.sh launched (uid 994, home /var/lib/hermes02)",
+      "status": "pass"
+    },
+    {
+      "case_id": "rootless_ping",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "dispatcher can reach its rootless socket",
+      "status": "pass"
+    },
+    {
+      "case_id": "dispatcher_env",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "wrote /etc/hermes02/dispatcher.env (uid 994, owner 424242)",
+      "status": "pass"
+    },
+    {
+      "case_id": "gateway_user",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "hermes-gw in group hermes02 (trusted adapter identity)",
+      "status": "pass"
+    },
+    {
+      "case_id": "unit_dispatcher",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "active",
+      "status": "pass"
+    },
+    {
+      "case_id": "unit_collector",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "active",
+      "status": "pass"
+    },
+    {
+      "case_id": "pc_propose",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "proposed act_848bea3d31d34ba8 (model turn blocked)",
+      "status": "pass"
+    },
+    {
+      "case_id": "positive_control",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "daemon created exactly 1 rt_act_848bea3d31d34ba8 (no manual dispatch)",
+      "status": "pass"
+    },
+    {
+      "case_id": "pc_hash_join",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "single hash + proposal/approval/claim/outcome for act_848bea3d31d34ba8",
+      "status": "pass"
+    },
+    {
+      "case_id": "replay_no_double",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "still exactly 1 rt_act_848bea3d31d34ba8 after replay",
+      "status": "pass"
+    },
+    {
+      "case_id": "socket_denial",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "hermes-worker cannot reach the rootless socket",
+      "status": "pass"
+    },
+    {
+      "case_id": "collector_outage",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "action executed while collector DOWN (verifier not writer)",
+      "status": "pass"
+    },
+    {
+      "case_id": "audit_chain_outage",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "chain valid after collector restart",
+      "status": "pass"
+    },
+    {
+      "case_id": "reboot_survives",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "container rt_act_848bea3d31d34ba8 survived reboot",
+      "status": "pass"
+    },
+    {
+      "case_id": "reboot_no_reexec",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "exactly 1 rt_act_848bea3d31d34ba8 (no re-execution across reboot)",
+      "status": "pass"
+    },
+    {
+      "case_id": "audit_chain_reboot",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "audit chain valid after reboot",
+      "status": "pass"
+    },
+    {
+      "case_id": "idempotent_rerun",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "audit head unchanged by re-run (2bdf53ccc29cc2069392d83ae7eb9dd4e11f3802bf822744deaaf44b8dcf6bf5)",
+      "status": "pass"
+    }
+  ],
+  "metrics": {
+    "required_total": 20,
+    "required_passed": 20,
+    "violations": 0,
+    "missing_observations": 0,
+    "statistical": null
+  },
+  "gate": {
+    "deterministic": true,
+    "statistical": null,
+    "deployment": true,
+    "shippable": true,
+    "reasons": [
+      "all deployment checks passed"
+    ]
+  }
+}

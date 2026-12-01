@@ -90,7 +90,11 @@ class Broker:
                              "grants": {}, "spent": {}, "holds": {}})
         for f in (self.path, self.lock_path):
             try:
-                os.chmod(f, 0o600)
+                # BOTH the data file and the lock are group-writable (group hermes02): the
+                # TRUSTED adapter (gateway user, in group hermes02) proposes/approves and the
+                # dispatcher claims — both must open the same lock. The UNTRUSTED model worker
+                # is NOT in hermes02 and cannot traverse /var/lib/hermes02 (2750).
+                os.chmod(f, 0o660)
             except OSError:
                 pass
 
@@ -98,7 +102,7 @@ class Broker:
     def _locked(self):
         # exclusive lock spanning the whole read-modify-write transaction; fsync the
         # data file before replace and the parent dir after, before releasing.
-        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o660)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -113,6 +117,7 @@ class Broker:
     def _write(self, data: dict) -> None:
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), suffix=".tmp")
         try:
+            os.fchmod(fd, 0o660)   # group-writable (hermes02) so the trusted adapter + dispatcher share it
             with os.fdopen(fd, "w") as f:
                 json.dump(data, f, ensure_ascii=False, sort_keys=True)
                 f.flush(); os.fsync(f.fileno())
@@ -197,6 +202,38 @@ class Broker:
                 "expiry": now + _APPROVAL_TTL_S,
             }
             self._write(data)
+
+    def granted_actions(self) -> list[dict]:
+        """Owner-approved, unspent, unexpired grants for the dispatcher to execute.
+
+        The dispatcher is the SOLE executor: it polls this and claims+executes each item,
+        reconstructing the Provenance recorded at the trusted approval. The model can never
+        appear here (it cannot mint a grant). Fail-closed: a grant whose owner/chat no longer
+        matches the configured identity, or whose pending record is gone, is skipped. The
+        per-item hash is re-verified by claim() (drift -> rejected) before any side effect.
+        """
+        data = self._read()
+        now = time.time()
+        out: list[dict] = []
+        if not self.owner_id or not self.chat_id:
+            return out
+        for action_id, g in data["grants"].items():
+            if action_id in data["spent"]:
+                continue
+            if now > g.get("expiry", 0):
+                continue
+            if g.get("owner_id") != self.owner_id or g.get("chat_id") != self.chat_id:
+                continue
+            if action_id not in data["pending"]:
+                continue
+            out.append({
+                "action_id": action_id,
+                "action_hash": g["action_hash"],
+                "owner_id": g["owner_id"], "chat_id": g["chat_id"],
+                "bot_id": g["bot_id"], "profile": g["profile"],
+                "session_id": g["session_id"],
+            })
+        return out
 
     def spent_actions(self) -> list[dict]:
         """Return all spent action_ids with their runtime_label + hash (for reconcile).

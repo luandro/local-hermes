@@ -1,0 +1,35 @@
+#cloud-config
+# NoCloud seed for the HERMES-02 VM acceptance test (deploy/vm-test/run.sh).
+# The repo under test is carried as a tarball on this seed ISO (the Debian cloud kernel
+# may lack 9p); the guest POSTs result.json back to the host over SLIRP (10.0.2.2).
+# runcmd extracts the repo (so the unit's ExecStart path exists), then the resumable
+# oneshot unit runs the test and survives the reboot/replay phase.
+users:
+  - name: root
+    lock_passwd: true
+chpasswd:
+  list: |
+    root:linux
+  expire: false
+write_files:
+  - path: /etc/systemd/system/vmtest.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=HERMES-02 VM acceptance test (oneshot, resumable across reboot)
+      After=network-online.target
+      Wants=network-online.target
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash /opt/local-hermes/deploy/vm-test/guest/guest-test.sh
+      StandardOutput=journal+console
+      TimeoutStartSec=2400
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - mkdir -p /opt/local-hermes /mnt/seed
+  - mount -o ro /dev/vdb /mnt/seed || mount -o ro /dev/sr0 /mnt/seed || true
+  - tar xzf /mnt/seed/repo.tgz -C /opt/local-hermes
+  - systemctl daemon-reload
+  - systemctl enable vmtest.service
+  - systemctl start vmtest.service
