@@ -15,9 +15,10 @@ ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/var/lib/hermes02/audit
 PrivateTmp=yes
+Environment=PYTHONPATH=/var/lib/hermes02/code
 Nice=15
 IOSchedulingClass=idle
-ExecStart=/usr/bin/env python3 %h/Dev/AI/local-hermes/hermes02/run_collector.py
+ExecStart=/usr/bin/env python3 /var/lib/hermes02/code/hermes02/run_collector.py
 Restart=on-failure
 RestartSec=5
 

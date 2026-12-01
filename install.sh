@@ -64,6 +64,10 @@ hermes02_deploy(){
   $SUDO install -m 0644 "$DIR/deploy/hermes02-collector.service"   /etc/systemd/system/ 2>/dev/null || true
   $SUDO install -m 0644 "$DIR/deploy/hermes-corpus-harvest.service" /etc/systemd/system/ 2>/dev/null || true
   $SUDO install -m 0644 "$DIR/deploy/hermes-corpus-harvest.timer"   /etc/systemd/system/ 2>/dev/null || true
+  # stage the code where the dispatcher uid can read it (NOT the user's home)
+  $SUDO install -d -m 0755 -o hermes-dispatch -g hermes-dispatch /var/lib/hermes02/code
+  $SUDO cp -r "$DIR/hermes02" /var/lib/hermes02/code/
+  $SUDO chown -R hermes-dispatch:hermes-dispatch /var/lib/hermes02/code
   $SUDO systemctl daemon-reload
   log "deploy units installed (enable after rootless Docker is verified)"
 }

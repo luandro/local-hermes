@@ -132,9 +132,12 @@ def validate_manifest(m: dict) -> dict:
     for f in ("ports", "mounts", "capabilities", "env_refs"):
         if not isinstance(m[f], (list, tuple)):
             raise AdmissionError(f"manifest {f} must be a list")
-    for f in ("image", "network", "user", "entrypoint"):
+    for f in ("image", "network", "user"):
         if not isinstance(m[f], str) or not m[f]:
             raise AdmissionError(f"manifest {f} must be a non-empty string")
+    # entrypoint MAY be empty (=> use the image's default entrypoint)
+    if not isinstance(m["entrypoint"], str):
+        raise AdmissionError("manifest entrypoint must be a string")
     if not isinstance(m["security"], (list, tuple)):
         raise AdmissionError("manifest security must be a list")
     # prohibited settings -> reject (cannot be approved away)

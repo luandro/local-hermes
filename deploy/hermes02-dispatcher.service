@@ -26,7 +26,8 @@ Nice=10
 IOSchedulingClass=idle
 # DOCKER_HOST must point at the dispatcher's ROOTLESS socket (set in env file)
 EnvironmentFile=-/etc/hermes02/dispatcher.env
-ExecStart=/usr/bin/env python3 %h/Dev/AI/local-hermes/hermes02/run_dispatcher.py
+Environment=PYTHONPATH=/var/lib/hermes02/code
+ExecStart=/usr/bin/env python3 /var/lib/hermes02/code/hermes02/run_dispatcher.py
 Restart=on-failure
 RestartSec=5
 
