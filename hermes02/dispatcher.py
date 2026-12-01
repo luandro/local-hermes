@@ -48,13 +48,16 @@ class DispatchResult:
 
 class Dispatcher:
     def __init__(self, broker: Broker, registrar: Registrar, executor: Executor, writer=None):
+        from hermes02.evidence import NullWriter
         self.broker = broker
         self.registrar = registrar
         self.executor = executor
-        self.writer = writer   # EvidenceWriter or None (evidence best-effort in the dispatcher)
+        # explicit: a real writer gates on approval evidence; a NullWriter (tests) is a no-op.
+        self.writer = writer if writer is not None else NullWriter()
+        self._gate = not isinstance(self.writer, NullWriter)
 
     def _ev(self, kind, **fields):
-        if self.writer is None:
+        if not self._gate:
             return
         try:
             self.writer.emit(kind, **fields)
@@ -67,10 +70,14 @@ class Dispatcher:
         # claiming. If the emit fails, SKIP the grant (no claim); it retries next poll. This makes
         # "no execution without approval evidence" hold by construction (covers a crash between
         # approve() and the adapter's emit).
-        if self.writer is not None:
+        if self._gate:
             try:
-                self.writer.emit("approval_decision", attempt_id=attempt_id, action_id=action_id,
-                                 action_hash=claimed_hash, decision="granted", repaired=True)
+                from hermes02.evidence import semantic_index
+                sem = semantic_index(self.writer.dir)
+                if ("approval_decision", action_id, attempt_id, "granted", None) not in sem:
+                    self.writer.emit("approval_decision", attempt_id=attempt_id,
+                                     action_id=action_id, action_hash=claimed_hash,
+                                     decision="granted", repaired=True)
             except Exception:
                 return DispatchResult(action_id, "rejected",
                                       {"reason": "approval evidence unavailable"})

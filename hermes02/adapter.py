@@ -230,7 +230,8 @@ def on_pre_tool_call(tool_name: str, args: dict, **kwargs: Any) -> Optional[dict
             w = _writer()
             tid = str(kwargs.get("turn_id") or "")
             parent = w.attempt_for_turn(tid) if tid else None
-            aid = w.attempt_for_tool(str(kwargs.get("tool_call_id") or "")) or w.new_attempt()
+            tcid = str(kwargs.get("tool_call_id") or "")
+            aid = w.attempt_for_tool(tcid) if tcid else w.new_attempt()
             w.emit("route_decision", attempt_id=aid, parent_attempt_id=parent,
                    route="tool_blocked", model_invoked=False)
         except Exception:
@@ -266,7 +267,7 @@ def on_aprovar(raw_args: str, **kwargs: Any) -> str:
     except BrokerError as e:
         try:
             w.emit("approval_decision", attempt_id=attempt, action_id=action_id,
-                   action_hash="", decision="denied", reason_code=e.reason)
+                   action_hash="", decision="denied", reason=e.reason)
         except Exception:
             pass
         return f"Não aprovei: {e}"

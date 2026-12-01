@@ -237,26 +237,35 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
     event_bodies: dict[str, dict] = {}
     ingress_attempts: set[str] = set()
     terminal_attempts: set[str] = set()
-    grant_evidence: dict[str, dict] = {}
+    gw_ingress: dict[str, dict] = {}
+    grant_evidence: dict[str, list[dict]] = {}
     for s in streams:
         recs = s["records"]
         if s["torn_tail"]:
             gaps.append(f"torn-tail:{Path(s['path']).name}")
-        key = (recs[0].get("producer"), recs[0].get("stream_epoch")) if recs else (None, None)
+        if not recs:
+            # an empty stream file (init write failure) is a GAP, not a violation (opus #6)
+            gaps.append(f"empty-stream:{Path(s['path']).name}")
+            continue
+        key = (recs[0].get("producer"), recs[0].get("stream_epoch"))
         by_stream.setdefault(key, []).extend(recs)
         for r in recs:
             dids.add(r.get("deployment_id"))
             if r.get("kind") == "ingress":
                 ingress_attempts.add(r.get("attempt_id"))
+                if r.get("ingress_type") == "command" and r.get("fresh_native") is True \
+                   and r.get("action_id"):
+                    gw_ingress[r.get("action_id")] = r
             if r.get("kind") in ("route_decision", "approval_decision"):
                 terminal_attempts.add(r.get("attempt_id"))
             if r.get("kind") == "approval_decision" and r.get("decision") == "granted":
-                grant_evidence[r.get("action_id")] = r
+                grant_evidence.setdefault(r.get("action_id"), []).append(r)
             eid = r.get("event_id")
             if eid:
-                # compare SEMANTIC content only; observed_at/producer_seq/stream_epoch legitimately
-                # differ between a re-emit and the original (idempotent repair).
-                vol = ("producer_seq", "observed_at", "stream_epoch")
+                # compare SEMANTIC content only; observed_at/producer_seq/stream_epoch/versions
+                # legitimately differ between a re-emit and the original (idempotent repair,
+                # redeploy restamp — opus #6).
+                vol = ("producer_seq", "observed_at", "stream_epoch", "versions")
                 body = {k: v for k, v in r.items() if k not in vol}
                 if eid in event_bodies and event_bodies[eid] != body:
                     violations.append(f"conflicting-event-id:{eid}")
@@ -274,16 +283,29 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
     for a in sorted(ingress_attempts):
         if a and a not in terminal_attempts:
             gaps.append(f"ingress-not-terminal:{a}")
-    # grant evidence: every grant has a matching granted approval_decision
+    # grant evidence: every grant must have a GATEWAY-witnessed (non-repaired) granted
+    # approval_decision + a matching fresh-native command ingress (opus #1). A repaired-only
+    # record is a gap (and a failure in a fresh VM run, where no crash is expected).
     if broker is not None:
         for action_id, g in broker.get("grants", {}).items():
-            ev = grant_evidence.get(action_id)
-            if not ev:
-                gaps.append(f"grant-without-approval-evidence:{action_id}")
+            recs = grant_evidence.get(action_id, [])
+            gw = [r for r in recs if r.get("producer") == "gateway" and not r.get("repaired")]
+            if not gw:
+                if recs:
+                    gaps.append(f"approval-evidence-repaired-only:{action_id}")
+                else:
+                    gaps.append(f"grant-without-approval-evidence:{action_id}")
                 continue
-            if ev.get("attempt_id") != g.get("attempt_id") or \
-               ev.get("action_hash") != g.get("action_hash"):
-                violations.append(f"grant-evidence-mismatch:{action_id}")
+            ing = gw_ingress.get(action_id)
+            if not ing:
+                gaps.append(f"grant-without-ingress:{action_id}")
+                continue
+            for r in gw:
+                if r.get("attempt_id") != g.get("attempt_id") or \
+                   r.get("action_hash") != g.get("action_hash"):
+                    violations.append(f"grant-evidence-mismatch:{action_id}")
+                if ing.get("attempt_id") != g.get("attempt_id"):
+                    violations.append(f"grant-ingress-attempt-mismatch:{action_id}")
     return {"violations": violations, "gaps": gaps}
 
 

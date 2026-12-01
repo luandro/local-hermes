@@ -104,10 +104,31 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(n, 2)                          # proposal + approval
         n2 = E.repair_projections(b, w, E.existing_event_ids(w.dir))
         self.assertEqual(n2, 0)                         # rerun emits 0
-        # event_id equals a direct emit's
+        # event_id equals a direct emit's (producer-scoped)
         direct = "ev_" + __import__("hashlib").sha256(
             f"deploy-abc|gateway|proposal|{pa.action_id}".encode()).hexdigest()[:32]
         self.assertIn(direct, E.existing_event_ids(w.dir))
+
+    def test_repair_does_not_reemit_gateway_events(self):
+        # opus #2: a proposal the GATEWAY already wrote must NOT be re-emitted by the dispatcher
+        from hermes02.broker import Broker, Provenance
+        b = Broker(self.d / "broker.json", owner_id="o1", chat_id="c1")
+        resolve = lambda k, s: {"version": 1, "image": "i@sha256:a", "ports": [], "mounts": [],
+                                "network": "bridge", "user": "1000", "capabilities": [],
+                                "security": [], "entrypoint": "", "env_refs": [], "replace": None}
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       resolve, lambda p: "p", attempt_id="at_prop")
+        b.approve(pa.action_id, Provenance("o1", "c1", "b1", "default", "s1",
+                                           fresh_native=True, update_ref="u"),
+                  attempt_id="at_appr")
+        gw = E.get_writer("gateway")
+        gw.emit("proposal", attempt_id="at_prop", action_id=pa.action_id, action_hash="h")
+        gw.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
+                action_hash="h", decision="granted")
+        E._WRITERS.clear()
+        disp = E.get_writer("dispatcher")
+        n = E.repair_projections(b, disp, E.existing_event_ids(disp.dir))
+        self.assertEqual(n, 0)                          # gateway already wrote both
 
 
 if __name__ == "__main__":

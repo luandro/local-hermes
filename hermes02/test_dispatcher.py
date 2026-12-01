@@ -174,7 +174,7 @@ class HoldTest(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         b = Broker(d / "b.json", owner_id="o1", chat_id="c1")
         reg = Registrar(d / "a.json")
-        prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True)
+        prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True, update_ref="u")
         ex = FakeExec(fail=True)
         disp = Dispatcher(b, reg, ex)
         pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},

@@ -206,6 +206,11 @@ class Broker:
         # (codex P1: owner/chat alone were accepted with an empty bot).
         if not prov.owner_id or not prov.chat_id or not prov.bot_id:
             raise BrokerError("approval requires full owner/chat/bot identity", reason="incomplete_signer")
+        # a grant with no update_ref could never be executed (granted_actions requires it) and
+        # has no evidence to join against -> refuse (opus Q3 defensive).
+        if not prov.update_ref:
+            raise BrokerError("approval requires an update reference (fresh message id)",
+                              reason="no_update_ref")
         # blocker #2: authorize ONLY the configured owner in the configured private
         # chat. A caller-asserted identity that doesn't match config is refused, so a
         # model tool / local command path cannot mint a grant by faking Provenance.

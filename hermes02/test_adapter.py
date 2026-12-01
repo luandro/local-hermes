@@ -94,6 +94,16 @@ class AdapterTest(unittest.TestCase):
         out = A.on_pre_tool_call("shell", {"command": "selfhost-install jellyfin"}, turn_id="t1")
         self.assertEqual(out["action"], "block")
 
+    def test_tool_blocks_without_id_get_distinct_attempts(self):
+        # opus #5: no tool_call_id -> each block must get a fresh attempt, not a shared one
+        import hermes02.evidence as E
+        A.on_pre_tool_call("shell", {"command": "docker run x"}, turn_id="t1")  # no tool_call_id
+        A.on_pre_tool_call("shell", {"command": "docker run y"}, turn_id="t1")  # no tool_call_id
+        recs = [r for s in E.load_streams(self.d / "evidence") for r in s["records"]
+                if r.get("kind") == "route_decision" and r.get("route") == "tool_blocked"]
+        self.assertEqual(len(recs), 2)
+        self.assertNotEqual(recs[0]["attempt_id"], recs[1]["attempt_id"])
+
     def test_kwargs_only_never_approves_even_with_env_flag(self):
         # the fallback is deleted: owner_id/fresh_native kwargs + the old env flag -> denied.
         os.environ["HERMES02_ALLOW_KWARGS_FALLBACK"] = "1"

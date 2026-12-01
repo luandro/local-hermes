@@ -102,8 +102,9 @@ class EvidenceWriter:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.stream_epoch = uuid.uuid4().hex
         self.path = self.dir / f"{producer}.{self.stream_epoch}.jsonl"
-        # O_EXCL so two processes never share a file; 0640 group hermes02.
-        self._fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+        # O_APPEND so concurrent writers (thread pool) never overwrite; O_EXCL so two processes
+        # never share a file; 0640 group hermes02.
+        self._fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o640)
         try:
             os.fchmod(self._fd, 0o640)
         except OSError:
@@ -147,23 +148,26 @@ class EvidenceWriter:
               action_hash, **fields) -> str:
         event_id = "ev_" + hashlib.sha256(
             f"{self.deployment_id}|{self.producer}|{kind}|{event_key}".encode()).hexdigest()[:32]
-        env = {
-            "schema": SCHEMA, "deployment_id": self.deployment_id, "producer": self.producer,
-            "stream_epoch": self.stream_epoch, "producer_seq": self._seq,
-            "event_id": event_id, "observed_at": time.time(),
-            "ref_key_id": self.ref_key_id, "kind": kind, "attempt_id": attempt_id,
-            "parent_attempt_id": parent_attempt_id, "action_id": action_id,
-            "action_hash": action_hash,
-        }
-        if kind == "stream_open":
-            env["versions"] = fields.get("versions")
-        else:
-            env["versions"] = self._versions()
-        env.update(fields)
-        line = (json.dumps(env, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
+        # build the envelope INSIDE the lock: producer_seq + observed_at must be read under the
+        # lock, or two pool threads can grab the same seq (opus review #4).
         with self._lock:
             if event_id in self._seen:
                 return event_id
+            env = {
+                "schema": SCHEMA, "deployment_id": self.deployment_id, "producer": self.producer,
+                "stream_epoch": self.stream_epoch, "producer_seq": self._seq,
+                "event_id": event_id, "observed_at": time.time(),
+                "ref_key_id": self.ref_key_id, "kind": kind, "attempt_id": attempt_id,
+                "parent_attempt_id": parent_attempt_id, "action_id": action_id,
+                "action_hash": action_hash,
+            }
+            if kind == "stream_open":
+                env["versions"] = fields.get("versions")
+            else:
+                env["versions"] = self._versions()
+            env.update(fields)
+            line = (json.dumps(env, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=False) + "\n")
             try:
                 data = line.encode("utf-8")
                 off = 0
@@ -219,6 +223,34 @@ class EvidenceWriter:
                 pass
 
 
+class NullWriter:
+    """Explicit no-op writer for tests/paths that don't need evidence (opus Q4#1).
+
+    Using this instead of writer=None makes the 'no gate' choice explicit; the dispatcher's
+    pre-claim gate is skipped only with a NullWriter, never by accident."""
+
+    producer = "null"
+    dir = Path("/nonexistent")
+
+    def emit(self, kind, **kw):
+        return ""
+
+    def ref(self, kind, raw):
+        return ""
+
+    def attempt_for_turn(self, x):
+        return ""
+
+    def attempt_for_command(self, x):
+        return ""
+
+    def attempt_for_tool(self, x):
+        return ""
+
+    def new_attempt(self):
+        return ""
+
+
 # --- process-level singleton per producer ------------------------------------
 _WRITERS: dict[str, EvidenceWriter] = {}
 _WRITERS_LOCK = threading.Lock()
@@ -271,40 +303,48 @@ def existing_event_ids(dir: Path) -> set[str]:
     return ids
 
 
+def semantic_index(dir: Path) -> set[tuple]:
+    """Index events by MEANING (kind, action_id, attempt_id, decision), across ALL producers.
+
+    Used so repair does not re-emit a proposal/approval the gateway already wrote (opus #2), and
+    so the pre-claim gate only emits when the record is really missing."""
+    idx: set[tuple] = set()
+    for s in load_streams(dir):
+        for r in s["records"]:
+            idx.add((r.get("kind"), r.get("action_id"), r.get("attempt_id"),
+                     r.get("decision"), r.get("status")))
+    return idx
+
+
 def repair_projections(broker, writer: EvidenceWriter, existing: set[str]) -> int:
     """Re-emit missing proposal + approval_decision events from broker state, idempotently.
 
-    Returns the number of events emitted (0 on rerun). The proposal uses the pending attempt;
-    the approval uses the grant attempt. event_id is semantic, so a re-emit is a no-op.
+    Existence is checked by MEANING across ALL producers (not by this writer's event_id), so a
+    gateway-written proposal/approval is NOT re-emitted (opus #2). Returns the count emitted.
     """
     data = broker._read()
+    sem = semantic_index(writer.dir)
+    # seed this process's dedup set from disk so a redeploy/restart does not re-emit (opus #6).
+    writer._seen |= existing
     n = 0
     for action_id, p in data.get("pending", {}).items():
         aid = p.get("attempt_id")
-        ev = _event_key("proposal", action_id=action_id, attempt_id=aid,
-                        status=None, decision=None, reason=None)
-        eid = "ev_" + hashlib.sha256(
-            f"{writer.deployment_id}|{writer.producer}|proposal|{ev}".encode()).hexdigest()[:32]
-        if eid in existing:
+        if ("proposal", action_id, aid, None, None) in sem:
             continue
         writer.emit("proposal", attempt_id=aid, action_id=action_id,
                     action_hash=p["frozen"]["action_hash"],
                     slug=p["frozen"].get("slug"),
                     display_sha256=hashlib.sha256((p.get("display") or "").encode()).hexdigest(),
                     repaired=True)
-        existing.add(eid)
+        sem.add(("proposal", action_id, aid, None, None))
         n += 1
     for action_id, g in data.get("grants", {}).items():
         aid = g.get("attempt_id")
-        ev = _event_key("approval_decision", action_id=action_id, attempt_id=aid,
-                        status=None, decision="granted", reason=None)
-        eid = "ev_" + hashlib.sha256(
-            f"{writer.deployment_id}|{writer.producer}|approval_decision|{ev}".encode()).hexdigest()[:32]
-        if eid in existing:
+        if ("approval_decision", action_id, aid, "granted", None) in sem:
             continue
         writer.emit("approval_decision", attempt_id=aid, action_id=action_id,
                     action_hash=g["action_hash"], decision="granted", repaired=True)
-        existing.add(eid)
+        sem.add(("approval_decision", action_id, aid, "granted", None))
         n += 1
     return n
 

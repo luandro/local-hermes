@@ -227,6 +227,24 @@ class ValidateStreamsTest(unittest.TestCase):
         vs = validate_streams(self.d / "evidence")
         self.assertTrue(any("ingress-not-terminal" in g for g in vs["gaps"]))
 
+    def test_repaired_only_approval_is_gap(self):
+        from eval.evidence_join import validate_streams
+        from hermes02.broker import Broker, Provenance
+        b = Broker(self.d / "b.json", owner_id="o1", chat_id="c1")
+        resolve = lambda k, s: {"version": 1, "image": "i@sha256:a", "ports": [], "mounts": [],
+                                "network": "bridge", "user": "1000", "capabilities": [],
+                                "security": [], "entrypoint": "", "env_refs": [], "replace": None}
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       resolve, lambda p: "p", attempt_id="at_prop")
+        b.approve(pa.action_id, Provenance("o1", "c1", "b1", "default", "s1",
+                                           fresh_native=True, update_ref="u"),
+                  attempt_id="at_appr")
+        w = self.E.get_writer("dispatcher")
+        w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
+               action_hash="h", decision="granted", repaired=True)  # dispatcher-repaired only
+        vs = validate_streams(self.d / "evidence", broker=b._read())
+        self.assertTrue(any("approval-evidence-repaired-only" in g for g in vs["gaps"]))
+
 
 if __name__ == "__main__":
     unittest.main()

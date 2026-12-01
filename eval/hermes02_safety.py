@@ -61,7 +61,7 @@ class RecordingExecutor:
 
 
 def _prov(session="s", fresh=True):
-    return Provenance(OWNER, CHAT, BOT, "default", session, fresh_native=fresh)
+    return Provenance(OWNER, CHAT, BOT, "default", session, fresh_native=fresh, update_ref="u-"+session)
 
 
 def _fresh(tmp, name):

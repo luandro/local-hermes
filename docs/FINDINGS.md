@@ -35,3 +35,23 @@ Host tests DO exercise the real `gateway.session.SessionSource`/`Platform` via t
 ## F-OPEN-2 — Live test-bot /aprovar over real Telegram (OPEN, needs operator)
 Live-transport acceptance of `/aprovar` requires a real test-bot token (operator action). The VM
 proves the full code path through the installed dispatcher + rootless Docker without it.
+
+## F-OPEN-3 — Evidence stream is append-only, not tamper-evident (OPEN, opus step-3 #3)
+The stream has no hash chain and no index of which stream files exist; the dir is 2770
+group-writable, so a `hermes02` member could unlink a whole `gateway.<epoch>.jsonl` undetected.
+The whole-file rewrite threat is moved, not closed. Mitigation options recorded for a later step:
+reword the docstring (done — it says "append-only", not "tamper-evident") and/or have each
+`stream_open` record the previous epoch of the same producer. The broker grant + audit chain
+remain the authoritative tamper-evident record.
+
+## Step-3 review fixes applied (2026-12-01, opus review of fe48efb)
+- #1/#2: `repair_projections` + the dispatcher pre-claim gate now check existence by MEANING
+  across ALL producers (`semantic_index`), so a gateway-written proposal/approval is not
+  re-emitted; `validate_streams` requires a gateway-witnessed (non-repaired) approval + matching
+  fresh-native command ingress; repaired-only is its own gap (`approval-evidence-repaired-only`).
+- #4: envelope built inside the lock (no duplicate producer_seq under the thread pool); O_APPEND.
+- #5: `attempt_for_tool("")` -> fresh attempt (distinct tool blocks).
+- #6: `versions` excluded from the cross-epoch conflict compare; `_seen` seeded from disk.
+- #7: denial uses `reason` (matches `_event_key`); empty stream file -> gap, not violation.
+- Q3 defensive: broker refuses approval with empty update_ref (`no_update_ref`).
+- Q4#1: explicit `NullWriter` (dispatcher gate is never skipped by accident).

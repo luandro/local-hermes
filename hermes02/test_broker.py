@@ -141,7 +141,7 @@ class ConcurrencyTest(unittest.TestCase):
                 "entrypoint": "/init", "env_refs": [], "replace": None}
         tmp = Path(tempfile.mkdtemp()) / "b.json"
         b = Broker(tmp, owner_id="o1", chat_id="c1")
-        prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True)
+        prov = Provenance("o1", "c1", "b1", "default", "s1", fresh_native=True, update_ref="u")
         pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
                        lambda k, s: good, lambda fz: "p")
         b.approve(pa.action_id, prov)

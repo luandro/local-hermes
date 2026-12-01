@@ -12,7 +12,7 @@ b = Broker(d/"broker.json", owner_id="424242", chat_id="424242")
 r = Registrar(d/"audit"/"audit.json")
 ex = DockerExecutor()
 disp = Dispatcher(b, r, ex)
-prov = Provenance("424242","424242","999","default","e2e",fresh_native=True)
+prov = Provenance("424242","424242","999","default","e2e",fresh_native=True,update_ref="e2e-1")
 
 # harmless manifest: hello-world, no ports/mounts, rootless
 def resolve(kind, slug):
