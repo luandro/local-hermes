@@ -76,6 +76,10 @@ class Dispatcher:
         target = frozen.manifest.get("target")
         if target and self.broker.is_held(target):
             self._log_reject(action_id, frozen.action_hash, "target_held")
+            # terminal not_run outcome so reconcile treats it as final (opus P2: a held reject
+            # must not be re-held on every restart).
+            self._log_outcome(action_id, frozen.action_hash, "not_run",
+                              {"reason": "target held", "runtime_label": runtime_label})
             return DispatchResult(action_id, "rejected", {"reason": "target held"})
         # 5. execute via the injected capability owner
         try:
@@ -128,7 +132,7 @@ class Dispatcher:
         # skip only if a FINAL outcome (success/failed) already recorded;
         # an indeterminate outcome must be reclassified on reconcile.
         outcomes = self.registrar.events_for_kind(action_id, "outcome")
-        if any(o["body"]["detail"].get("status") in ("success", "failed") for o in outcomes):
+        if any(o["body"]["detail"].get("status") in ("success", "failed", "not_run") for o in outcomes):
             return DispatchResult(action_id, "resolved", {"already": True})
         try:
             st = self.executor.status(rt) if rt else None

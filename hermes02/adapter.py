@@ -53,12 +53,35 @@ def _registrar() -> Registrar:
 def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
     """Capture provenance from the TRUSTED gateway context (never from model text).
 
-    FAIL-CLOSED (codex P1 blocker): identity is taken ONLY from the trusted update; it is
-    NEVER defaulted to the configured owner/chat/bot. If the gateway does not supply
-    owner_id/chat_id/bot_id AND a fresh_native verdict, the resulting Provenance cannot
-    satisfy approve() (empty owner/chat -> mismatch; fresh_native=False -> rejected), so a
-    caller that cannot prove trusted origin cannot mint a grant.
+    Real Hermes calls command handlers with ``source`` (a SessionSource), ``session_id``,
+    ``session_key`` and ``platform`` ONLY (hermes_cli/plugin_command_dispatch.py) — it never
+    passes owner/chat/bot/fresh_native/update_id. So we DERIVE the signer identity from the
+    trusted ``source`` (opus P2 fix):
+      owner_id   <- source.user_id
+      chat_id    <- source.chat_id
+      update_ref <- platform:chat_id:message_id  (update_id is never exposed to handlers)
+      bot_id     <- trusted config (env, root-owned; not model-writable)
+      fresh_native <- platform==telegram AND chat_type==dm AND not source.is_bot
+    A local/CLI source (not a telegram dm) yields fresh_native=False -> approval refused. The
+    explicit-kwargs path is kept ONLY for the VM/tests (which supply a native verdict directly).
     """
+    src = ctx_kwargs.get("source")
+    if src is not None and hasattr(src, "chat_id") and hasattr(src, "user_id"):
+        plat = getattr(src, "platform", "")
+        plat = getattr(plat, "value", plat)
+        owner = getattr(src, "user_id", None)
+        chat = getattr(src, "chat_id", None)
+        fresh = (str(plat).lower() == "telegram"
+                 and getattr(src, "chat_type", "dm") == "dm"
+                 and not getattr(src, "is_bot", False))
+        upd = f"{plat}:{chat}:{getattr(src, 'message_id', None)}"
+        return Provenance(
+            owner_id="" if owner is None else str(owner),
+            chat_id="" if chat is None else str(chat),
+            bot_id=str(BOT_ID), profile=str(getattr(src, "profile", None) or "default"),
+            session_id=str(ctx_kwargs.get("session_id") or ""),
+            fresh_native=fresh, update_ref=upd)
+    # fallback (harness/tests): explicit native verdict supplied by the caller
     owner = ctx_kwargs.get("owner_id")
     chat = ctx_kwargs.get("chat_id")
     bot = ctx_kwargs.get("bot_id")
@@ -68,8 +91,8 @@ def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
         bot_id="" if bot is None else str(bot),
         profile=str(ctx_kwargs.get("profile") or "default"),
         session_id=str(ctx_kwargs.get("session_id") or ""),
-        fresh_native=ctx_kwargs.get("fresh_native") is True,  # strict: only a real native verdict
-        update_ref=str(ctx_kwargs.get("update_id") or ""),    # trusted ingress update id (evidence)
+        fresh_native=ctx_kwargs.get("fresh_native") is True,
+        update_ref=str(ctx_kwargs.get("update_id") or ""),
     )
 
 

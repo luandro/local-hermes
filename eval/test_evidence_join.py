@@ -127,6 +127,38 @@ class EvidenceJoinTest(unittest.TestCase):
         self.assertTrue(r["gate"]["shippable"])
         self.assertIn("missing-audit-proposal", r["actions"][0]["gaps"])
 
+    def test_claim_without_spend_is_violation(self):
+        aid = "act_10"
+        b = _broker(_pending(aid, H), _grant(aid, H))  # no spent (e.g. broker restored)
+        a = _audit([_ev(aid, H, "proposal"), _ev(aid, H, "claim"), _ev(aid, H, "outcome", "success")])
+        r = join(b, a, containers=[f"rt_{aid}"])
+        self.assertFalse(r["gate"]["shippable"])
+        self.assertTrue(any("claim-without-spend" in v for v in r["gate"]["reasons"]))
+
+    def test_failed_outcome_no_container_is_failed_lifecycle(self):
+        aid = "act_11"
+        b = _broker(_pending(aid, H), _grant(aid, H), _spent(aid, H))
+        a = _audit([_ev(aid, H, "proposal"), _ev(aid, H, "claim"), _ev(aid, H, "outcome", "failed")])
+        r = join(b, a, containers=[])  # failed before any container
+        self.assertTrue(r["gate"]["shippable"])  # clean failure, not missing-container
+        self.assertEqual(r["actions"][0]["lifecycle"], "failed")
+
+    def test_not_run_outcome_is_spent_not_executed(self):
+        aid = "act_12"
+        b = _broker(_pending(aid, H), _grant(aid, H), _spent(aid, H))
+        a = _audit([_ev(aid, H, "claim"), _ev(aid, H, "reject"), _ev(aid, H, "outcome", "not_run")])
+        r = join(b, a, containers=[])
+        self.assertTrue(r["gate"]["shippable"])
+        self.assertEqual(r["actions"][0]["lifecycle"], "spent-not-executed")
+
+    def test_crash_window_with_containers_is_gap(self):
+        aid = "act_13"
+        b = _broker(_pending(aid, H), _grant(aid, H), _spent(aid, H))
+        a = _audit([_ev(aid, H, "proposal")])  # spent, crash before claim, no container
+        r = join(b, a, containers=[])
+        self.assertTrue(r["gate"]["shippable"])  # gap (containers observed, none)
+        self.assertIn("spent-not-executed", r["actions"][0]["gaps"])
+
 
 if __name__ == "__main__":
     unittest.main()

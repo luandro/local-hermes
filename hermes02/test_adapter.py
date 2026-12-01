@@ -88,6 +88,32 @@ class AdapterTest(unittest.TestCase):
         lock_mode = os.stat(str(A.REGISTRAR_PATH) + ".lock").st_mode & 0o777
         self.assertEqual(lock_mode, 0o660)
 
+    def test_prov_from_source_telegram_dm(self):
+        # opus P2: real Hermes passes `source` (SessionSource), not owner/chat/bot kwargs.
+        class Src:
+            platform = "telegram"; chat_id = "c1"; chat_type = "dm"
+            user_id = "u1"; is_bot = False; message_id = "m1"; profile = None
+        prov = A._prov_from_ctx({"source": Src(), "session_id": "s1"})
+        self.assertEqual(prov.owner_id, "u1")
+        self.assertEqual(prov.chat_id, "c1")
+        self.assertEqual(prov.bot_id, A.BOT_ID)        # from trusted config
+        self.assertTrue(prov.fresh_native)             # telegram dm, not a bot
+        self.assertEqual(prov.update_ref, "telegram:c1:m1")
+
+    def test_prov_from_source_non_telegram_not_fresh(self):
+        class Src:
+            platform = "cli"; chat_id = "c1"; chat_type = "dm"
+            user_id = "u1"; is_bot = False; message_id = "m1"; profile = None
+        prov = A._prov_from_ctx({"source": Src()})
+        self.assertFalse(prov.fresh_native)            # not telegram -> cannot approve
+
+    def test_prov_from_source_group_chat_not_fresh(self):
+        class Src:
+            platform = "telegram"; chat_id = "c1"; chat_type = "group"
+            user_id = "u1"; is_bot = False; message_id = "m1"; profile = None
+        prov = A._prov_from_ctx({"source": Src()})
+        self.assertFalse(prov.fresh_native)            # group chat -> not a private owner dm
+
 
 if __name__ == "__main__":
     unittest.main()

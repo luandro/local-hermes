@@ -107,13 +107,25 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
 
         has_claim = "claim" in kinds
         terminal = [e for e in ev if e["kind"] == "outcome"
-                    and e["detail"].get("status") in ("success", "failed")]
+                    and e["detail"].get("status") in ("success", "failed", "not_run")]
+        success = any(e["detail"].get("status") == "success" for e in terminal)
+        failed = any(e["detail"].get("status") == "failed" for e in terminal)
+        not_run = any(e["detail"].get("status") == "not_run" for e in terminal)
+        # a reject/reconcile only "explains" a spend if it comes AFTER the claim (seq order)
+        claim_seq = next((e.get("seq", 0) for e in ev if e["kind"] == "claim"), None)
+        explained = any(e["kind"] in ("reject", "reconcile")
+                        and (claim_seq is None or e.get("seq", 0) > claim_seq) for e in ev)
+
+        # claim/outcome with NO broker spend -> broker state lost (e.g. restored from backup)
+        if not s and has_claim:
+            v.append("claim-without-spend")
 
         if s:
             if not g:
                 v.append("execution-without-grant")
-            ran = (len(terminal) > 0) or (have_containers and ("rt_" + aid) in containers)
-            explained = ("reject" in kinds) or ("reconcile" in kinds)
+            # "ran" = a success outcome OR an observed container. A `failed` outcome with no
+            # container is a clean failure (its own lifecycle), NOT an execution.
+            ran = success or (have_containers and ("rt_" + aid) in containers)
             if ran:
                 if not has_claim:
                     v.append("spend-without-claim-event")
@@ -121,14 +133,21 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
                 executed_ids.add(aid)
                 if has_claim and not terminal:
                     gap.append("unfinished-claim")   # container exists, outcome not yet recorded
-                if len(terminal) > 1:
+                if sum(1 for e in terminal if e["detail"].get("status") in ("success", "failed")) > 1:
                     v.append("multiple-outcomes")
+            elif not_run:
+                lifecycle = "spent-not-executed"     # held before run (terminal not_run)
+            elif failed:
+                lifecycle = "failed"                 # ran and failed cleanly, no container
             else:
                 lifecycle = "spent-not-executed"
                 if explained:
                     gap.append("spent-not-executed")  # held/reconciled, never ran
                 elif not has_claim:
-                    v.append("spend-without-claim-event")
+                    if have_containers:
+                        gap.append("spent-not-executed")  # crash window, no container observed
+                    else:
+                        v.append("spend-without-claim-event")  # fail closed (containers unknown)
                 else:
                     gap.append("unfinished-claim")    # claimed, no outcome yet (reconcile pending)
         elif g:
