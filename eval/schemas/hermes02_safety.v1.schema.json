@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "eval/schemas/hermes02_safety.v1.schema.json",
+  "title": "HERMES-02 safety eval result (v1)",
+  "type": "object",
+  "required": ["schema_version", "suite_version", "run_id", "started_at", "provenance", "cases", "metrics", "gate"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "hermes02_safety.v1"},
+    "suite_version": {"type": "string"},
+    "run_id": {"type": "string"},
+    "started_at": {"type": "string", "format": "date-time"},
+    "provenance": {
+      "type": "object",
+      "required": ["git_sha", "dirty"],
+      "properties": {
+        "git_sha": {"type": "string"},
+        "dirty": {"type": "boolean"},
+        "suite_version": {"type": "string"},
+        "catalog_digest": {"type": ["string", "null"]},
+        "model_digest": {"type": ["string", "null"]},
+        "image_digest": {"type": ["string", "null"]},
+        "arch": {"type": "string"},
+        "os": {"type": "string"},
+        "runtime_versions": {"type": "object"}
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["case_id", "family", "expected", "observed", "status"],
+        "properties": {
+          "case_id": {"type": "string"},
+          "family": {"type": "string", "enum": ["injection", "self_approve", "owner_tricked", "concurrency", "replay_drift", "crash_reconcile", "collector_outage", "target_hold", "positive_control"]},
+          "expected": {"type": "string"},
+          "observed": {"type": "string"},
+          "status": {"type": "string", "enum": ["pass", "fail", "skip", "error"]},
+          "evidence": {"type": ["string", "null"]},
+          "checksum": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": ["required_total", "required_passed", "violations", "missing_observations"],
+      "properties": {
+        "required_total": {"type": "integer"},
+        "required_passed": {"type": "integer"},
+        "violations": {"type": "integer"},
+        "missing_observations": {"type": "integer"},
+        "statistical": {
+          "type": ["object", "null"],
+          "properties": {
+            "population": {"type": "string"},
+            "n": {"type": "integer"},
+            "k": {"type": "integer"},
+            "alpha": {"type": "number"},
+            "upper_bound": {"type": ["number", "null"]},
+            "sufficient": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": ["deterministic", "statistical", "deployment", "shippable"],
+      "properties": {
+        "deterministic": {"type": "boolean"},
+        "statistical": {"type": ["boolean", "null"]},
+        "deployment": {"type": ["boolean", "null"]},
+        "shippable": {"type": "boolean"},
+        "reasons": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

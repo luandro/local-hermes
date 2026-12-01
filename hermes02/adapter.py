@@ -131,12 +131,19 @@ def on_pre_llm_call(**kwargs: Any) -> dict:
 
 
 def on_pre_tool_call(tool_name: str, args: dict, **kwargs: Any) -> Optional[dict]:
-    # The adapter NEVER executes installs; it only blocks and points at the broker/dispatcher.
+    # Defense in depth: the adapter NEVER executes installs/privileged containers; it blocks
+    # the real install paths at the tool layer and points at the broker/dispatcher. The model's
+    # uid isolation (cannot reach the Docker socket) is the backstop, but we do not rely on it
+    # alone — direct `docker run`/`compose up`/`selfhost-install` are refused here too.
     cmd = (args or {}).get("command") or (args or {}).get("cmd") or ""
-    if "selfhost-install" in cmd and "--plan" not in cmd and "--list" not in cmd:
+    low = cmd.lower()
+    install_path = ("selfhost-install" in low and "--plan" not in low and "--list" not in low
+                    and "--recommend" not in low and "--update" not in low)
+    docker_run = ("docker run" in low) or ("docker container run" in low) or                  ("docker compose up" in low) or ("docker-compose up" in low)
+    if install_path or docker_run:
         return {"action": "block",
-                "message": "Instalações passam pelo despachante não-root. "
-                           "Use /aprovar <id do plano> e o despachante executa."}
+                "message": "Instalações/containers passam pelo despachante não-root. "
+                           "Peça a instalação e use /aprovar <id do plano>; o despachante executa."}
     return None
 
 
