@@ -64,18 +64,20 @@ class Dispatcher:
             self._log_outcome(action_id, frozen.action_hash, "failed",
                               {"reason": "frozen hash self-check failed"})
             return DispatchResult(action_id, "failed", {"reason": "hash self-check failed"})
-        # refuse if the target is on hold (a prior indeterminate outcome)
-        target = frozen.manifest.get("target")
-        if target and self.broker.is_held(target):
-            self._log_reject(action_id, frozen.action_hash, "target_held")
-            return DispatchResult(action_id, "rejected", {"reason": "target held"})
-        # 3. record the claim BEFORE the side effect (durability for reconciliation)
+        # 3. record the claim BEFORE the held check and the side effect (durability for
+        # reconciliation; opus P2: a target-held reject must still have a claim event so the
+        # evidence join doesn't mistake a spent-but-never-ran action for an execution).
         runtime_label = "rt_" + action_id
         self.registrar.append(AuditEvent(
             event_id=f"{action_id}:claim", action_id=action_id,
             action_hash=frozen.action_hash, kind="claim",
             detail={"runtime_label": runtime_label}))
-        # 4. execute via the injected capability owner
+        # 4. refuse if the target is on hold (a prior indeterminate outcome)
+        target = frozen.manifest.get("target")
+        if target and self.broker.is_held(target):
+            self._log_reject(action_id, frozen.action_hash, "target_held")
+            return DispatchResult(action_id, "rejected", {"reason": "target held"})
+        # 5. execute via the injected capability owner
         try:
             out = self.executor.execute(frozen, runtime_label)
             status = out.get("status", "failed")

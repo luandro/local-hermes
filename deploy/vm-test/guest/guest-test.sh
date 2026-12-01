@@ -190,6 +190,7 @@ HERMES02_OWNER_ID=424242
 HERMES02_CHAT_ID=424242
 HERMES02_BOT_ID=999
 HERMES02_POLL=1
+HERMES02_DEPLOYMENT_ID=vmtest-deploy-1
 HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json
 EOF
   record "dispatcher_env" pass "wrote /etc/hermes02/dispatcher.env (uid $DUID, owner 424242)"
@@ -217,7 +218,8 @@ EOF
           HERMES02_BROKER=/var/lib/hermes02/broker.json
           HERMES02_AUDIT=/var/lib/hermes02/audit/audit.json
           HERMES02_OWNER_ID=424242 HERMES02_CHAT_ID=424242 HERMES02_BOT_ID=999
-          HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json)
+          HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json
+          HERMES02_DEPLOYMENT_ID=vmtest-deploy-1)
   DISP_DOCKER=(env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID"
                DOCKER_HOST="unix:///run/user/$DUID/docker.sock")
 
@@ -418,6 +420,25 @@ else
   record "idempotent_rerun" fail "audit head changed ($BEFORE_HEAD -> $AFTER_HEAD)"
 fi
 
+# evidence_join_clean: the full lifecycle join over the REAL broker+audit+containers is consistent
+EJ="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID" \
+     DOCKER_HOST="unix:///run/user/$DUID/docker.sock" PYTHONPATH=/opt/local-hermes python3 - <<'PY' 2>/dev/null
+import json, subprocess
+from eval.evidence_join import join
+b = json.load(open("/var/lib/hermes02/broker.json"))
+a = json.load(open("/var/lib/hermes02/audit/audit.json"))
+names = subprocess.run(["docker","ps","-a","--format","{{.Names}}"],
+                       capture_output=True, text=True).stdout.split()
+r = join(b, a, containers=names)
+print("OK" if r["gate"]["shippable"] else "VIOL:" + ";".join(r["gate"]["reasons"]))
+PY
+)"
+if [ "$EJ" = "OK" ]; then
+  record "evidence_join_clean" pass "broker+audit+containers join consistent"
+else
+  record "evidence_join_clean" fail "$EJ"
+fi
+
 # finalize: build the schema-shaped result.json from checks.tsv
 finalize(){
   python3 - "$TSV" "$RESF" <<'PY'
@@ -440,7 +461,8 @@ req=[c for c in rows if c["status"]!="skip"]
 # (previously skips were dropped, so a skipped positive control could still pass).
 REQUIRED={"install_script","rootless_ping","positive_control","pc_hash_join",
           "replay_no_double","wrong_sender_denied","socket_denial","collector_outage",
-          "reboot_survives","reboot_no_reexec","audit_chain_reboot","idempotent_rerun"}
+          "reboot_survives","reboot_no_reexec","audit_chain_reboot","idempotent_rerun",
+          "evidence_join_clean"}
 by_id={c["case_id"]:c["status"] for c in rows}
 missing=sorted(REQUIRED-set(by_id))
 notpass=sorted(k for k in REQUIRED if by_id.get(k)!="pass")

@@ -168,7 +168,8 @@ def on_aprovar(raw_args: str, **kwargs: Any) -> str:
         _broker().approve(action_id, prov)
         _registrar().append(AuditEvent(f"{action_id}:approval", action_id,
                                        _broker()._read()["grants"][action_id]["action_hash"],
-                                       "approval", {"owner": prov.owner_id}))
+                                       "approval", {"owner": prov.owner_id,
+                                                    "update_ref": prov.update_ref}))
     except BrokerError as e:
         return f"Não aprovei: {e}"
     return f"Aprovado: {action_id}. O despachante pode executar agora."

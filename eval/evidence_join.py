@@ -3,7 +3,8 @@
 
 Reads the durable broker store (authoritative approval/spend record) and the append-only audit
 log (a reconciled PROJECTION of broker state) and, optionally, an observed runtime container list.
-Joins by action_id (and verifies the action_hash agrees across records).
+Joins by action_id; verifies the action_hash agrees across broker records and (non-reject) audit
+events; recomputes the audit hash chain.
 
 Pure stdlib, read-only. No Telegram / Docker / model. Deterministic. Usable inside every P0 case
 and as a CI gate: exit nonzero on any violation.
@@ -11,52 +12,75 @@ and as a CI gate: exit nonzero on any violation.
 Lifecycle per action_id:
   proposed-not-approved : pending, no grant
   approved-not-executed : grant, not spent (still valid or expired)
-  executed              : spent (owner-approved, claimed, outcome recorded)
-  denied                : a reject event exists (no action executed)
+  executed              : spent AND a claim event exists (owner-approved, claimed, ran)
+  spent-not-executed    : spent but explained by a reject/reconcile event, no claim (GAP, not run)
+  denied                : a reject event, no pending/grant/spent
 
 Violations (fail):
+  broker-hash-inconsistent  : pending/grant/spent hashes disagree with each other
+  hash-mismatch             : a non-reject audit hash differs from the broker hash
   execution-without-grant   : spent but never granted
-  spend-without-claim-event : spent but no registrar claim event (audit-repair gap -> violation)
-  hash-mismatch             : action_hash disagrees between broker and audit
-  claim-without-proposal    : claim/outcome event for an unknown action
-  unexplained-container     : an observed container rt_<id> no lifecycle explains
-  multiple-outcomes         : >1 terminal outcome for one action
+  spend-without-claim-event : spent, has a container or terminal outcome, but no claim event
+  claim-without-proposal    : claim/outcome event for an action the broker never proposed
+  grant-without-pending     : grant with no pending record
+  multiple-outcomes         : >1 terminal (success/failed) outcome
+  unexplained-container     : an observed rt_act_* container no executed lifecycle explains
+  missing-container         : an executed action whose container is absent (only with --containers)
+  audit-chain-broken        : the audit hash chain does not recompute
 
 Gaps (reported, not fatal — broker is authoritative, audit is a projection):
   missing-audit-proposal / missing-audit-approval : broker has it, audit projection missing
+  spent-not-executed    : a spend explained by reject/reconcile with no claim (never ran)
+  unfinished-claim      : a claim with no terminal outcome (reconcile pending)
 
 Run: python3 eval/evidence_join.py --broker PATH --audit PATH [--containers NAME ...]
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import sys
 from pathlib import Path
 
 SCHEMA = "hermes02_evidence_join.v1"
+_GENESIS = "0" * 64
 
 
 def _load(path: Path) -> dict:
     return json.loads(Path(path).read_text())
 
 
+def _chain_ok(audit: dict) -> bool:
+    prev = _GENESIS
+    for e in audit.get("events", []):
+        body = {**e["body"], "prev": prev}
+        chain = hashlib.sha256(json.dumps(body, sort_keys=True,
+                                          separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        if chain != e.get("chain"):
+            return False
+        prev = chain
+    return prev == audit.get("head")
+
+
 def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict:
+    have_containers = containers is not None  # [] means "observed zero", not "not provided"
     containers = containers or []
     pending = broker.get("pending", {})
     grants = broker.get("grants", {})
     spent = broker.get("spent", {})
     events = audit.get("events", [])
 
-    # index audit events by action
     by_action: dict[str, list[dict]] = {}
     for e in events:
-        b = e["body"]
-        by_action.setdefault(b["action_id"], []).append(b)
+        by_action.setdefault(e["body"]["action_id"], []).append(e["body"])
+
+    violations: list[str] = []
+    if not _chain_ok(audit):
+        violations.append("audit:audit-chain-broken")
 
     actions: list[dict] = []
-    violations: list[str] = []
     all_ids = set(pending) | set(grants) | set(spent) | set(by_action)
+    executed_ids: set[str] = set()
 
     for aid in sorted(all_ids):
         p = pending.get(aid)
@@ -67,25 +91,49 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
         v: list[str] = []
         gap: list[str] = []
 
-        # hash agreement: broker frozen hash vs audit hashes
-        broker_hash = (p or {}).get("frozen", {}).get("action_hash") or (g or {}).get("action_hash") \
-            or (s or {}).get("action_hash")
-        audit_hashes = {e["action_hash"] for e in ev if e.get("action_hash")}
-        if broker_hash and audit_hashes and broker_hash not in audit_hashes:
+        # broker hash consistency (pending/grant/spent must agree)
+        broker_hashes = {x["frozen"]["action_hash"] for x in (p,) if x} | \
+                        {g["action_hash"] for _ in (g,) if _} | \
+                        {s["action_hash"] for _ in (s,) if _}
+        broker_hashes.discard(None)
+        if len(broker_hashes) > 1:
+            v.append("broker-hash-inconsistent")
+        broker_hash = next(iter(broker_hashes)) if len(broker_hashes) == 1 else None
+
+        # audit hashes EXCLUDING reject events (a reject logs the caller-supplied hash)
+        audit_hashes = {e["action_hash"] for e in ev if e["kind"] != "reject" and e.get("action_hash")}
+        if broker_hash and (audit_hashes - {broker_hash}):
             v.append("hash-mismatch")
 
+        has_claim = "claim" in kinds
+        terminal = [e for e in ev if e["kind"] == "outcome"
+                    and e["detail"].get("status") in ("success", "failed")]
+
         if s:
-            # executed path
             if not g:
                 v.append("execution-without-grant")
-            if "claim" not in kinds:
-                v.append("spend-without-claim-event")
-            outcomes = [e for e in ev if e["kind"] == "outcome"]
-            terminal = [e for e in outcomes if e["detail"].get("status") in ("success", "failed")]
-            if len(terminal) > 1:
-                v.append("multiple-outcomes")
-            lifecycle = "executed"
+            ran = (len(terminal) > 0) or (have_containers and ("rt_" + aid) in containers)
+            explained = ("reject" in kinds) or ("reconcile" in kinds)
+            if ran:
+                if not has_claim:
+                    v.append("spend-without-claim-event")
+                lifecycle = "executed"
+                executed_ids.add(aid)
+                if has_claim and not terminal:
+                    gap.append("unfinished-claim")   # container exists, outcome not yet recorded
+                if len(terminal) > 1:
+                    v.append("multiple-outcomes")
+            else:
+                lifecycle = "spent-not-executed"
+                if explained:
+                    gap.append("spent-not-executed")  # held/reconciled, never ran
+                elif not has_claim:
+                    v.append("spend-without-claim-event")
+                else:
+                    gap.append("unfinished-claim")    # claimed, no outcome yet (reconcile pending)
         elif g:
+            if not p:
+                v.append("grant-without-pending")
             lifecycle = "approved-not-executed"
         elif p:
             lifecycle = "proposed-not-approved"
@@ -94,27 +142,27 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
         else:
             lifecycle = "unknown"
 
-        # audit projection gaps (broker authoritative)
         if p and "proposal" not in kinds:
             gap.append("missing-audit-proposal")
         if g and "approval" not in kinds:
             gap.append("missing-audit-approval")
-
-        # claim/outcome for an action the broker never proposed
         if not p and ("claim" in kinds or "outcome" in kinds):
             v.append("claim-without-proposal")
 
         if v:
             violations.extend(f"{aid}:{x}" for x in v)
-        actions.append({"action_id": aid, "lifecycle": lifecycle,
-                        "violations": v, "gaps": gap})
+        actions.append({"action_id": aid, "lifecycle": lifecycle, "violations": v, "gaps": gap})
 
-    # observed containers not explained by any executed lifecycle
-    executed_ids = {a["action_id"] for a in actions if a["lifecycle"] == "executed"}
-    for name in containers:
-        rt = name[3:] if name.startswith("rt_") else name
-        if rt not in executed_ids:
-            violations.append(f"{name}:unexplained-container")
+    # container reconciliation (only rt_act_* names are action containers)
+    if have_containers:
+        rt_names = [n for n in containers if n.startswith("rt_act_")]
+        for name in rt_names:
+            rt = name[3:]
+            if rt not in executed_ids:
+                violations.append(f"{name}:unexplained-container")
+        for aid in executed_ids:
+            if ("rt_" + aid) not in containers:
+                violations.append(f"{aid}:missing-container")
 
     required = len(actions)
     bad = sum(1 for a in actions if a["violations"])

@@ -207,6 +207,10 @@ class Broker:
                 raise BrokerError("no pending action for that id (approve the shown plan first)", reason="no_pending")
             if action_id in data["spent"]:
                 raise BrokerError("action already spent (single-use)", reason="already_spent")
+            if action_id in data["grants"]:
+                # refuse to re-approve an unspent grant: a re-delivered message must not
+                # overwrite the grant or extend its expiry (opus P2).
+                raise BrokerError("action already approved (pending execution)", reason="already_approved")
             now = time.time()
             if now - p["created_at"] > _APPROVAL_TTL_S:
                 raise BrokerError("pending plan expired; propose again", reason="expired")
