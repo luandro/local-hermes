@@ -19,6 +19,7 @@ ctx is supplied by Hermes (register(ctx)).
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -27,12 +28,16 @@ from hermes02.actions import AdmissionError
 from hermes02.broker import Broker, BrokerError, Provenance
 from hermes02.registrar import AuditEvent, Registrar
 
-# trusted config: the ONLY owner/chat the broker authorizes (NOT caller-settable)
-BROKER_PATH = Path.home() / ".local" / "share" / "hermes02" / "broker.json"
-REGISTRAR_PATH = Path.home() / ".local" / "share" / "hermes02" / "audit.json"
-OWNER_ID = ""   # set from verified config at deploy; empty => approval disabled (fail-closed)
-CHAT_ID = ""
-BOT_ID = ""
+# trusted config: the ONLY owner/chat the broker authorizes (NOT caller-settable).
+# Values are IDENTITY (not secrets) taken from VERIFIED ~/.hermes config:
+#   CHAT_ID  = TELEGRAM_HOME_CHANNEL (channel_directory.json: luandro dm)
+#   BOT_ID   = default-profile TELEGRAM_BOT_TOKEN id part (~/.hermes/.env)
+# The bot TOKEN stays in ~/.hermes/.env and is never read here.
+BROKER_PATH = Path(os.environ.get("HERMES02_BROKER", str(Path.home() / ".local" / "share" / "hermes02" / "broker.json")))
+REGISTRAR_PATH = Path(os.environ.get("HERMES02_AUDIT", str(Path.home() / ".local" / "share" / "hermes02" / "audit.json")))
+OWNER_ID = os.environ.get("HERMES02_OWNER_ID", "244055394")
+CHAT_ID = os.environ.get("HERMES02_CHAT_ID", "244055394")
+BOT_ID = os.environ.get("HERMES02_BOT_ID", "8673101426")
 
 _INSTALL_RE = re.compile(r"^\s*(?:instala|instale|instalar|sobe|deploy|rode|monta)\b.*$", re.I)
 

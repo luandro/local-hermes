@@ -72,7 +72,8 @@ class Broker:
     """File-backed, single-writer trust broker. Use one instance per host."""
 
     def __init__(self, path: Path, owner_id: str = "", chat_id: str = ""):
-        self.path = path
+        self.path = Path(path)
+        path = self.path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # sidecar lock file: os.replace changes the data file's inode, so the lock
         # must live on a STABLE separate file (codex core-review blocker #1).

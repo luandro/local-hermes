@@ -49,9 +49,9 @@ class Registrar:
     """Append-only, hash-chained audit log. One writer (the collector) in production."""
 
     def __init__(self, path: Path):
-        self.path = path
+        self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.lock_path = path.with_suffix(path.suffix + ".lock")
+        self.lock_path = self.path.with_suffix(self.path.suffix + ".lock")
         if not self.path.exists():
             self._write({"version": 1, "head": _GENESIS, "events": [], "seen": {}})
         for f in (self.path, self.lock_path):
