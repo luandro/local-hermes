@@ -36,6 +36,8 @@ class AdapterTest(unittest.TestCase):
 
     def tearDown(self):
         A._resolve_manifest = self._orig_resolve
+        import os
+        os.environ.pop("HERMES02_ALLOW_KWARGS_FALLBACK", None)  # don't leak into other tests
 
     def test_propose_blocks_and_approves_by_action_id(self):
         out = A.on_pre_llm_call(user_message="instala jellyfin pra mim")
@@ -115,6 +117,22 @@ class AdapterTest(unittest.TestCase):
             user_id = "u1"; is_bot = False; message_id = "m1"; profile = None
         prov = A._prov_from_ctx({"source": Src()})
         self.assertFalse(prov.fresh_native)            # group chat -> not a private owner dm
+
+    def test_prov_no_source_fallback_disabled_is_not_fresh(self):
+        # no source and fallback disabled (production) -> fail closed
+        import os
+        os.environ.pop("HERMES02_ALLOW_KWARGS_FALLBACK", None)
+        prov = A._prov_from_ctx({"session_id": "s1"})
+        self.assertFalse(prov.fresh_native)
+        self.assertEqual(prov.update_ref, "")
+
+    def test_prov_message_id_none_not_fresh(self):
+        class Src:
+            platform = "telegram"; chat_id = "c1"; chat_type = "dm"
+            user_id = "u1"; is_bot = False; message_id = None; profile = None
+        prov = A._prov_from_ctx({"source": Src()})
+        self.assertFalse(prov.fresh_native)            # no message id -> not fresh
+        self.assertEqual(prov.update_ref, "")
 
 
 if __name__ == "__main__":

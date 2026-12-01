@@ -88,8 +88,9 @@ class EvidenceJoinTest(unittest.TestCase):
     def test_spent_not_executed_held_is_gap(self):
         aid = "act_5"
         b = _broker(_pending(aid, H), _grant(aid, H), _spent(aid, H))
-        a = _audit([_ev(aid, H, "claim"), _ev(aid, H, "reject")])  # held reject, no outcome
-        r = join(b, a)  # no containers
+        # held reject: claim + reject + terminal not_run (as the dispatcher writes)
+        a = _audit([_ev(aid, H, "claim"), _ev(aid, H, "reject"), _ev(aid, H, "outcome", "not_run")])
+        r = join(b, a, containers=[])
         self.assertTrue(r["gate"]["shippable"])
         self.assertEqual(r["actions"][0]["lifecycle"], "spent-not-executed")
 

@@ -114,10 +114,11 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
         success = any(e["detail"].get("status") == "success" for e in terminal)
         failed = any(e["detail"].get("status") == "failed" for e in terminal)
         not_run = any(e["detail"].get("status") == "not_run" for e in terminal)
-        # a reject/reconcile only "explains" a spend if it comes AFTER the claim (seq order)
+        # a reject/reconcile only "explains" a no-claim spend if it is a reconcile (crash between
+        # spend and claim). A reject proves nothing about whether it ran. With a claim, the held
+        # path writes a terminal not_run, so no explanation is needed (opus r4 MED-2).
         claim_seq = next((e.get("seq", 0) for e in ev if e["kind"] == "claim"), None)
-        explained = any(e["kind"] in ("reject", "reconcile")
-                        and (claim_seq is None or e.get("seq", 0) > claim_seq) for e in ev)
+        explained = (claim_seq is None and any(e["kind"] == "reconcile" for e in ev))
 
         # claim/outcome with NO broker spend -> broker state lost (e.g. restored from backup)
         if not s and has_claim:

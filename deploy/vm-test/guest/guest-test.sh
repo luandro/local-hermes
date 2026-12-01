@@ -430,9 +430,11 @@ b = json.load(open("/var/lib/hermes02/broker.json"))
 a = json.load(open("/var/lib/hermes02/audit/audit.json"))
 names = subprocess.run(["docker","ps","-a","--format","{{.Names}}"],
                        capture_output=True, text=True)
-containers = names.stdout.split() if names.returncode == 0 else None
-r = join(b, a, containers=containers)
-print("OK" if r["gate"]["shippable"] else "VIOL:" + ";".join(r["gate"]["reasons"]))
+if names.returncode != 0:
+    print("VIOL:docker-ps-failed")
+else:
+    r = join(b, a, containers=names.stdout.split())
+    print("OK" if r["gate"]["shippable"] else "VIOL:" + ";".join(r["gate"]["reasons"]))
 PY
 )"
 if [ "$EJ" = "OK" ]; then

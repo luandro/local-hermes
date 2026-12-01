@@ -61,6 +61,12 @@ def main() -> int:
     registrar = Registrar(AUDIT_PATH)
     executor = DockerExecutor(docker_bin=os.environ.get("DOCKER_BIN", "docker"))
     disp = Dispatcher(broker, registrar, executor)
+    # single-bot invariant: the owner IS the private chat. A mismatch means a misconfigured
+    # group chat id -> refuse to start (opus r4: the configured owner-DM id is the real guard).
+    if broker.owner_id and broker.chat_id and broker.owner_id != broker.chat_id:
+        print("[dispatcher] FATAL: HERMES02_OWNER_ID != HERMES02_CHAT_ID "
+              "(single-bot requires the owner's private DM chat id)", flush=True)
+        return 2
     # crash recovery first: classify any claimed-but-unresolved action, never re-execute a spend
     for r in disp.reconcile():
         print(f"[reconcile] {r.action_id} -> {r.status}", flush=True)
