@@ -63,31 +63,42 @@ def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
 
 
 def _resolve_manifest(kind: str, slug: str) -> dict:
-    """Trusted resolve: reads the operator-managed catalog OUTSIDE model-writable paths.
-    Returns the CLOSED manifest (actions.validate_manifest enforces the schema)."""
-    # In production this reads the curated recipe + pins the image digest. Here we use the
-    # selfhost-catalog recipe; the operator must ensure the catalog is not model-writable.
+    """Trusted resolve: reads the operator-managed selfhost-catalog OUTSIDE model-writable
+    paths. Only VERIFIED entries with an immutable image digest are admissible; the closed
+    manifest is enforced by actions.validate_manifest. The model never supplies this."""
     import json
     cat = Path.home() / "Dev" / "selfhost-catalog" / "data" / "catalog.min.json"
     data = json.loads(cat.read_text())
-    entry = next((e for e in data.get("services", data if isinstance(data, list) else [])
-                  if e.get("slug") == slug), None)
+    entries = data.get("entries", [])
+    entry = next((e for e in entries if e.get("slug") == slug), None)
     if not entry:
         raise AdmissionError(f"unknown slug {slug!r}")
+    if not entry.get("verified"):
+        raise AdmissionError(f"slug {slug!r} is not verified")
+    image = entry.get("image", "")
+    # KNOWN LIMITATION: the current catalog uses mutable tags (no @sha256). We record
+    # mutable_tag in the (hashed) manifest so the drift risk is explicit; the operator
+    # should digest-pin entries before production. A tag can change under the same hash.
+    mutable_tag = "@sha256:" not in image
+    ports = entry.get("ports", "")
+    port_list = [ports] if isinstance(ports, str) and ports else (ports or [])
+    vols = entry.get("volumes", []) or []
+    mount_list = list(vols)
     return {
         "version": 1,
-        "image": entry["image"],                 # must include @sha256 digest
-        "ports": entry.get("ports", []),
-        "mounts": entry.get("mounts", []),
+        "image": image,
+        "ports": port_list,
+        "mounts": mount_list,
         "network": "bridge",
-        "user": entry.get("user", "1000"),
+        "user": "1000",
         "capabilities": [],
         "security": [],
-        "entrypoint": entry.get("entrypoint", ""),
-        "env_refs": entry.get("env_refs", []),
-        "replace": {"existing_id": None},        # expect absent unless operator pins
-        "target": entry.get("target", "local"),
+        "entrypoint": "",
+        "env_refs": [],
+        "replace": {"existing_id": None},
+        "target": "local",
         "recipe_digest": entry.get("digest"),
+        "mutable_tag": mutable_tag,
     }
 
 

@@ -108,7 +108,7 @@ def canonical_bytes(manifest: dict[str, Any]) -> bytes:
 _MANIFEST_VERSION = 1
 _MANIFEST_REQUIRED = ("image", "ports", "mounts", "network", "user", "capabilities",
                       "security", "entrypoint", "env_refs", "replace")
-_MANIFEST_OPTIONAL = ("recipe_digest", "target", "daemon")
+_MANIFEST_OPTIONAL = ("recipe_digest", "target", "daemon", "mutable_tag")
 _PROHIBITED_CAPS = {"CAP_SYS_ADMIN", "CAP_NET_ADMIN", "CAP_SYS_MODULE", "ALL"}
 _PROHIBITED_SECURITY = {"privileged", "host_network", "docker_socket", "pid_host"}
 
