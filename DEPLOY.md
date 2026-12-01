@@ -92,3 +92,14 @@ CHAIN_OK: True
 Live catalog (1303 entries, 38 verified) staged to /var/lib/hermes02/catalog (HERMES02_CATALOG).
 KNOWN LIMITATION: catalog images use mutable tags (no @sha256); manifest records mutable_tag:true.
 Operator should digest-pin entries before production.
+
+## Clean-room container test (simulated fresh machine + ARM)
+`./deploy/container-test/run.sh` builds a minimal debian:bookworm-slim image with ONLY the
+hermes02 package (no venv/models) and runs the 36 unit tests + adapter propose/approve e2e.
+`--arm` repeats on linux/arm64 via QEMU binfmt. VERIFIED 2026-11-30:
+- linux/amd64: 36 tests OK + adapter e2e (propose/block, model-self-approve BLOCKED, owner-approve OK)
+- linux/arm64 (QEMU): 36 tests OK + adapter e2e  -> code is portable to ARM.
+The REAL Docker dispatch (nginx) was verified separately as hermes-dispatch against rootless
+Docker on the host (dispatch success, replay rejected, chain valid).
+NOT container-testable (needs a real VM): the systemd units + rootless Docker user-manager
+(systemd as PID 1 + user namespaces). Provision those on a VM/real host per the steps above.
