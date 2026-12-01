@@ -56,18 +56,27 @@ hermes02_users(){
 # ---------- step 2b: state dirs + deploy units ----------
 hermes02_deploy(){
   log "step 2/3b: HERMES-02 state dirs + deploy units"
-  $SUDO install -d -m 0700 -o hermes-dispatch -g hermes-dispatch /var/lib/hermes02
-  # broker + registrar state owned by their collectors (dispatcher writes via the API)
-  $SUDO install -d -m 0700 -o hermes-collector -g hermes-collector /var/lib/hermes02/audit
+  # shared group so dispatcher (writer) + collector (verifier) both traverse state
+  $SUDO groupadd -f hermes02
+  $SUDO usermod -aG hermes02 hermes-dispatch
+  $SUDO usermod -aG hermes02 hermes-collector
+  $SUDO install -d -m 2750 -o hermes-dispatch -g hermes02 /var/lib/hermes02
+  # audit log: collector owns, group-writable (dispatcher appends via group)
+  $SUDO install -d -m 2770 -o hermes-collector -g hermes02 /var/lib/hermes02/audit
   # deploy units (worker sandbox, broker-dispatcher, collector, corpus timer)
   $SUDO install -m 0644 "$DIR/deploy/hermes02-dispatcher.service"  /etc/systemd/system/ 2>/dev/null || true
   $SUDO install -m 0644 "$DIR/deploy/hermes02-collector.service"   /etc/systemd/system/ 2>/dev/null || true
   $SUDO install -m 0644 "$DIR/deploy/hermes-corpus-harvest.service" /etc/systemd/system/ 2>/dev/null || true
   $SUDO install -m 0644 "$DIR/deploy/hermes-corpus-harvest.timer"   /etc/systemd/system/ 2>/dev/null || true
   # stage the code where the dispatcher uid can read it (NOT the user's home)
-  $SUDO install -d -m 0755 -o hermes-dispatch -g hermes-dispatch /var/lib/hermes02/code
+  $SUDO install -d -m 0755 -o hermes-dispatch -g hermes02 /var/lib/hermes02/code
   $SUDO cp -r "$DIR/hermes02" /var/lib/hermes02/code/
-  $SUDO chown -R hermes-dispatch:hermes-dispatch /var/lib/hermes02/code
+  $SUDO chown -R hermes-dispatch:hermes02 /var/lib/hermes02/code
+  # stage the operator-managed catalog (dispatcher reads it; NOT model-writable)
+  $SUDO install -d -m 0755 -o hermes-dispatch -g hermes02 /var/lib/hermes02/catalog
+  if [ -f "$HOME/Dev/selfhost-catalog/data/catalog.min.json" ]; then
+    $SUDO install -m 0644 "$HOME/Dev/selfhost-catalog/data/catalog.min.json" /var/lib/hermes02/catalog/catalog.min.json
+  fi
   $SUDO systemctl daemon-reload
   log "deploy units installed (enable after rootless Docker is verified)"
 }

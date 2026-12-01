@@ -67,7 +67,7 @@ def _resolve_manifest(kind: str, slug: str) -> dict:
     paths. Only VERIFIED entries with an immutable image digest are admissible; the closed
     manifest is enforced by actions.validate_manifest. The model never supplies this."""
     import json
-    cat = Path.home() / "Dev" / "selfhost-catalog" / "data" / "catalog.min.json"
+    cat = Path(os.environ.get("HERMES02_CATALOG", "/var/lib/hermes02/catalog/catalog.min.json"))
     data = json.loads(cat.read_text())
     entries = data.get("entries", [])
     entry = next((e for e in entries if e.get("slug") == slug), None)
