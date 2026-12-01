@@ -55,6 +55,9 @@ cp "$DIR/guest/user-data" "$SEEDDIR/user-data"
 sed "s/PLACEHOLDER/$(date +%s)-$$/" "$DIR/guest/meta-data" > "$SEEDDIR/meta-data"
 # minimal repo tarball — explicit allowlist (never include models/venv/.git).
 # The guest only needs the installer + the hermes02 package + deploy units/harness.
+# Stamp the source revision so the guest result records an exact git_sha (not "unknown").
+GSHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+printf '%s\n' "$GSHA" > "$SEEDDIR/githsha"
 tar czf "$SEEDDIR/repo.tgz" -C "$REPO" \
   install.sh setup.sh serve.sh hermes02 deploy eval plugins 2>/dev/null || \
   tar czf "$SEEDDIR/repo.tgz" -C "$REPO" install.sh setup.sh serve.sh hermes02 deploy
@@ -62,7 +65,7 @@ tar czf "$SEEDDIR/repo.tgz" -C "$REPO" \
 docker run --rm -v "$SEEDDIR:/seed" debian:bookworm-slim sh -c '
   apt-get update -qq && apt-get install -y -qq genisoimage >/dev/null 2>&1 &&
   genisoimage -output /seed/seed.iso -volid cidata -joliet -rock \
-    /seed/user-data /seed/meta-data /seed/repo.tgz >/dev/null &&
+    /seed/user-data /seed/meta-data /seed/repo.tgz /seed/githsha >/dev/null &&
   chmod 0644 /seed/seed.iso' >/dev/null
 [ -s "$SEED" ] || die "seed ISO build failed (is docker running?)"
 

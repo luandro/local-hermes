@@ -243,6 +243,11 @@ class Broker:
                     continue
                 if action_id not in data["pending"]:
                     continue
+                # require the atomic approval evidence written WITH the grant (codex: treat
+                # the grant as authoritative; a record lacking it is not executable until
+                # audit-repair). Grants created before this field existed are not executed.
+                if "approved_at" not in g or "update_ref" not in g:
+                    continue
                 out.append({
                     "action_id": action_id,
                     "action_hash": g["action_hash"],

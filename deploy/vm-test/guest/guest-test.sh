@@ -44,6 +44,7 @@ extract_repo(){
   done
   if [ -f "$mnt/repo.tgz" ]; then
     mkdir -p "$REPO0"; tar xzf "$mnt/repo.tgz" -C "$REPO0"
+    [ -f "$mnt/githsha" ] && cp "$mnt/githsha" /var/lib/vmtest/githsha
     umount "$mnt" 2>/dev/null || true
   fi
   [ -d "$REPO0/hermes02" ]
@@ -441,6 +442,11 @@ try:
     sha=git.stdout.strip() or "unknown"
 except Exception:
     sha="unknown"
+if sha in ("", "unknown"):
+    try:
+        sha=open("/var/lib/vmtest/githsha").read().strip() or sha
+    except Exception:
+        pass
 res={"schema_version":"hermes02_safety.v1","suite_version":"vm-test/1",
      "run_id":"vmrun_"+str(int(time.time())),
      "started_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),
