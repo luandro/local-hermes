@@ -44,8 +44,8 @@ class DispatcherTest(unittest.TestCase):
 
     def _approved(self, slug="jellyfin"):
         pa = self.b.propose({"kind": "selfhost-install", "params": {"slug": slug}},
-                            _RESOLVE, _RENDER)
-        self.b.approve(pa.action_id, _prov())
+                            _RESOLVE, _RENDER, attempt_id="at_propose")
+        self.b.approve(pa.action_id, _prov(), attempt_id="at_approve")
         return pa
 
     def test_success_and_audit(self):
@@ -118,12 +118,12 @@ class DrainTest(unittest.TestCase):
         ex = FakeExec()
         disp = Dispatcher(b, reg, ex)
         pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
-                       _RESOLVE, _RENDER)
+                       _RESOLVE, _RENDER, attempt_id="at_propose")
         # not yet approved -> drain is a no-op
         self.assertEqual(drain(b, disp), [])
         self.assertEqual(len(ex.ran), 0)
         # owner approves (the inbound /aprovar) -> the NEXT drain executes it, no manual call
-        b.approve(pa.action_id, _prov())
+        b.approve(pa.action_id, _prov(), attempt_id="at_approve")
         lines = drain(b, disp)
         self.assertEqual(lines, [f"{pa.action_id} -> success"])
         self.assertEqual(list(ex.ran.values()), ["x"])
@@ -133,8 +133,38 @@ class DrainTest(unittest.TestCase):
         self.assertTrue(reg.verify_chain())
 
 
-if __name__ == "__main__":
-    unittest.main()
+class EvidenceGateTest(unittest.TestCase):
+    """opus step-3: the dispatcher's pre-claim projection gate blocks execution if the
+    approval evidence can't be written (no execution without approval evidence)."""
+
+    def test_preclaim_gate_skips_when_evidence_fails(self):
+        import os
+        from hermes02 import evidence as E
+        d = Path(tempfile.mkdtemp())
+        os.environ["HERMES02_STATE"] = str(d)
+        (d / "deployment_id").write_text("deploy-gate\n")
+        (d / "evidence").mkdir()
+        (d / "evidence" / "ref.key").write_bytes(bytes(range(32)))
+        E._WRITERS.clear()
+        try:
+            b = Broker(d / "b.json", owner_id="o1", chat_id="c1")
+            reg = Registrar(d / "a.json")
+            ex = FakeExec()
+            w = E.get_writer("dispatcher")
+            disp = Dispatcher(b, reg, ex, writer=w)
+            pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                           _RESOLVE, _RENDER, attempt_id="at_prop")
+            b.approve(pa.action_id, _prov(), attempt_id="at_appr")
+            # break the writer so the pre-claim approval emit fails
+            w.emit = lambda *a, **k: (_ for _ in ()).throw(E.EvidenceUnavailable("boom"))
+            res = disp.dispatch(pa.action_id, pa.frozen.action_hash, _prov(),
+                                attempt_id="at_appr")
+            self.assertEqual(res.status, "rejected")
+            self.assertEqual(len(ex.ran), 0)            # NOT executed
+        finally:
+            os.environ.pop("HERMES02_STATE", None)
+            E._WRITERS.clear()
+
 
 class HoldTest(unittest.TestCase):
     def test_indeterminate_holds_target_blocks_next(self):
@@ -149,13 +179,13 @@ class HoldTest(unittest.TestCase):
         disp = Dispatcher(b, reg, ex)
         pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
                        lambda k, s: good, lambda fz: "p")
-        b.approve(pa.action_id, prov)
+        b.approve(pa.action_id, prov, attempt_id="at_approve")
         r = disp.dispatch(pa.action_id, pa.frozen.action_hash, prov)
         self.assertEqual(r.status, "indeterminate")
         self.assertTrue(b.is_held("host1"))   # target held
         # a SECOND approved action on the same target is refused
         pa2 = b.propose({"kind": "selfhost-install", "params": {"slug": "y"}},
                         lambda k, s: good, lambda fz: "p")
-        b.approve(pa2.action_id, prov)
+        b.approve(pa2.action_id, prov, attempt_id="at_approve2")
         r2 = disp.dispatch(pa2.action_id, pa2.frozen.action_hash, prov)
         self.assertEqual(r2.status, "rejected")   # blocked by hold

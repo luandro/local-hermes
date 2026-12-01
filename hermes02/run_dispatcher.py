@@ -47,7 +47,8 @@ def drain(broker: Broker, disp: Dispatcher) -> list[str]:
     lines = []
     for g in broker.granted_actions():
         try:
-            res = disp.dispatch(g["action_id"], g["action_hash"], _prov_from_grant(g))
+            res = disp.dispatch(g["action_id"], g["action_hash"], _prov_from_grant(g),
+                                attempt_id=g.get("attempt_id", ""))
             lines.append(f"{g['action_id']} -> {res.status}")
         except Exception as e:  # isolate per-item; never let one grant abort the drain
             lines.append(f"{g.get('action_id', '?')} -> error: {e}")
@@ -60,14 +61,29 @@ def main() -> int:
                     chat_id=os.environ.get("HERMES02_CHAT_ID", ""))
     registrar = Registrar(AUDIT_PATH)
     executor = DockerExecutor(docker_bin=os.environ.get("DOCKER_BIN", "docker"))
-    disp = Dispatcher(broker, registrar, executor)
+    # evidence writer is REQUIRED: the dispatcher must not run blind (mirrors the owner!=chat
+    # guard). Missing deployment_id/key -> exit 2.
+    try:
+        from hermes02.evidence import get_writer, repair_projections, existing_event_ids
+        writer = get_writer("dispatcher")
+    except Exception as e:
+        print(f"[dispatcher] FATAL: evidence stream unavailable: {e}", flush=True)
+        return 2
+    disp = Dispatcher(broker, registrar, executor, writer)
     # single-bot invariant: the owner IS the private chat. A mismatch means a misconfigured
     # group chat id -> refuse to start (opus r4: the configured owner-DM id is the real guard).
     if broker.owner_id and broker.chat_id and broker.owner_id != broker.chat_id:
         print("[dispatcher] FATAL: HERMES02_OWNER_ID != HERMES02_CHAT_ID "
               "(single-bot requires the owner's private DM chat id)", flush=True)
         return 2
-    # crash recovery first: classify any claimed-but-unresolved action, never re-execute a spend
+    # repair missing proposal/approval projections from broker state (idempotent), then crash
+    # recovery. The pre-claim gate in dispatch() closes the approve->emit crash window.
+    try:
+        n = repair_projections(broker, writer, existing_event_ids(writer.dir))
+        if n:
+            print(f"[repair] re-emitted {n} projection(s)", flush=True)
+    except Exception as e:
+        print(f"[dispatcher] repair error: {e}", flush=True)
     for r in disp.reconcile():
         print(f"[reconcile] {r.action_id} -> {r.status}", flush=True)
     print("[dispatcher] ready; DOCKER_HOST=", os.environ.get("DOCKER_HOST", "(default)"),

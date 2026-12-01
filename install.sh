@@ -62,6 +62,7 @@ hermes02_users(){
 # ---------- step 2b: state dirs + deploy units ----------
 hermes02_deploy(){
   log "step 2/3b: HERMES-02 state dirs + deploy units"
+  local WORK_TMP; WORK_TMP="$(mktemp -d)"; chmod 0755 "$WORK_TMP"
   # shared group so dispatcher (writer) + collector (verifier) both traverse state
   $SUDO groupadd -f hermes02
   $SUDO usermod -aG hermes02 hermes-dispatch
@@ -69,6 +70,23 @@ hermes02_deploy(){
   $SUDO install -d -m 2770 -o hermes-dispatch -g hermes02 /var/lib/hermes02
   # audit log: collector owns, group-writable (dispatcher appends via group)
   $SUDO install -d -m 2770 -o hermes-collector -g hermes02 /var/lib/hermes02/audit
+  # private evidence stream (opus P2 step 3): dir 2770 group hermes02; ref.key + deployment_id
+  # created ONCE (a rerun preserves them — the key id and deployment id must be stable).
+  $SUDO install -d -m 2770 -o root -g hermes02 /var/lib/hermes02/evidence
+  if [ ! -s /var/lib/hermes02/deployment_id ]; then
+    _did="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null || echo vmtest-deploy-1)"
+    printf '%s\n' "$_did" > "$WORK_TMP/did"
+    $SUDO install -m 0640 -o root -g hermes02 "$WORK_TMP/did" /var/lib/hermes02/deployment_id
+  fi
+  if [ ! -s /var/lib/hermes02/evidence/ref.key ]; then
+    head -c 32 /dev/urandom > "$WORK_TMP/ref.key"
+    $SUDO install -m 0640 -o root -g hermes02 "$WORK_TMP/ref.key" /var/lib/hermes02/evidence/ref.key
+  fi
+  # build metadata (the staged code has no .git): git_sha + dirty, stamped every run.
+  _gs="$(git -C "$DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+  _gd=false; [ -n "$(git -C "$DIR" status --porcelain 2>/dev/null)" ] && _gd=true
+  printf '{"git_sha":"%s","dirty":%s}\n' "$_gs" "$_gd" > "$WORK_TMP/build.json"
+  $SUDO install -m 0644 -o root -g hermes02 "$WORK_TMP/build.json" /var/lib/hermes02/build.json
   # pre-create STABLE lock files at 0660 (group hermes02) so the first service uid to start
   # can't create them 0600 (umask) and exclude the others (codex P1 blocker).
   $SUDO install -m 0660 -o hermes-dispatch -g hermes02 /dev/null /var/lib/hermes02/broker.json.lock

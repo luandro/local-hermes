@@ -29,11 +29,12 @@ class BrokerTest(unittest.TestCase):
 
     def _propose(self, slug="jellyfin"):
         return self.b.propose({"kind": "selfhost-install", "params": {"slug": slug}},
-                              _RESOLVE, _RENDER)
+                              _RESOLVE, _RENDER, attempt_id="at_propose")
+
 
     def test_happy_path_single_use(self):
         pa = self._propose()
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         fz = self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
         self.assertEqual(fz.slug, "jellyfin")
         # replay blocked
@@ -43,7 +44,7 @@ class BrokerTest(unittest.TestCase):
     def test_reject_non_fresh_approval(self):
         pa = self._propose()
         with self.assertRaises(BrokerError):
-            self.b.approve(pa.action_id, _owner(fresh=False))
+            self.b.approve(pa.action_id, _owner(fresh=False), attempt_id="at_approve")
 
     def test_reject_approve_without_pending(self):
         with self.assertRaises(BrokerError):
@@ -56,13 +57,13 @@ class BrokerTest(unittest.TestCase):
 
     def test_reject_hash_drift(self):
         pa = self._propose()
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         with self.assertRaises(BrokerError):
             self.b.claim(pa.action_id, "deadbeef", _owner())
 
     def test_reject_provenance_mismatch(self):
         pa = self._propose()
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         with self.assertRaises(BrokerError):
             self.b.claim(pa.action_id, pa.frozen.action_hash, _owner(session="OTHER"))
 
@@ -76,7 +77,7 @@ class BrokerTest(unittest.TestCase):
 
     def test_durable_across_restart(self):
         pa = self._propose()
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         # new instance on same file sees the grant; spent persists
         b2 = Broker(self.tmp, owner_id="owner1", chat_id="chat1")
         fz = b2.claim(pa.action_id, pa.frozen.action_hash, _owner())
@@ -88,7 +89,7 @@ class BrokerTest(unittest.TestCase):
     def test_granted_actions_lists_approved_unspent(self):
         # the dispatcher's queue: an approved, unspent grant is listed with its provenance
         pa = self._propose()
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         g = self.b.granted_actions()
         self.assertEqual(len(g), 1)
         self.assertEqual(g[0]["action_id"], pa.action_id)
@@ -101,7 +102,7 @@ class BrokerTest(unittest.TestCase):
         pa = self._propose()
         self.assertEqual(self.b.granted_actions(), [])
         # after approval it IS queued; after claim (spent) it is NOT
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         self.assertEqual(len(self.b.granted_actions()), 1)
         self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
         self.assertEqual(self.b.granted_actions(), [])
@@ -109,9 +110,24 @@ class BrokerTest(unittest.TestCase):
     def test_granted_actions_fail_closed_on_config_change(self):
         # a grant must not survive an owner/chat reconfiguration
         pa = self._propose()
-        self.b.approve(pa.action_id, _owner())
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
         b2 = Broker(self.tmp, owner_id="DIFFERENT", chat_id="DIFFERENT")
         self.assertEqual(b2.granted_actions(), [])
+
+    def test_grant_without_attempt_id_not_executable(self):
+        # opus step-3: no execution without an evidence attempt to join against
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner(), attempt_id="")   # empty attempt
+        self.assertEqual(self.b.granted_actions(), [])
+
+    def test_attempt_id_persisted_through_pending_grant_spent(self):
+        pa = self._propose()
+        self.b.approve(pa.action_id, _owner(), attempt_id="at_approve")
+        g = self.b.granted_actions()[0]
+        self.assertEqual(g["attempt_id"], "at_approve")
+        self.b.claim(pa.action_id, pa.frozen.action_hash, _owner())
+        spent = self.b.spent_actions()
+        self.assertEqual(spent[0]["attempt_id"], "at_approve")
 
 
 if __name__ == "__main__":

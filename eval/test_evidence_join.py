@@ -6,7 +6,9 @@ Run: python3 -m unittest eval.test_evidence_join
 """
 import hashlib
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from eval.evidence_join import join
 
@@ -177,6 +179,53 @@ class EvidenceJoinTest(unittest.TestCase):
         r = join(b, a, containers=[f"rt_{aid}"])
         self.assertFalse(r["gate"]["shippable"])
         self.assertTrue(any("outcome-without-claim" in v for v in r["gate"]["reasons"]))
+
+
+class ValidateStreamsTest(unittest.TestCase):
+    def setUp(self):
+        import os
+        from hermes02 import evidence as E
+        self.d = Path(tempfile.mkdtemp())
+        os.environ["HERMES02_STATE"] = str(self.d)
+        (self.d / "deployment_id").write_text("deploy-x\n")
+        (self.d / "evidence").mkdir()
+        (self.d / "evidence" / "ref.key").write_bytes(bytes(range(32)))
+        E._WRITERS.clear()
+        self.E = E
+
+    def tearDown(self):
+        import os
+        os.environ.pop("HERMES02_STATE", None)
+        self.E._WRITERS.clear()
+
+    def test_valid_stream(self):
+        from eval.evidence_join import validate_streams
+        w = self.E.get_writer("gateway")
+        a = w.new_attempt()
+        w.emit("ingress", attempt_id=a, ingress_type="command")
+        w.emit("route_decision", attempt_id=a, route="propose")
+        vs = validate_streams(self.d / "evidence", forbidden=["424242"])
+        self.assertEqual(vs["violations"], [])
+
+    def test_forbidden_raw_id_is_violation(self):
+        from eval.evidence_join import validate_streams
+        w = self.E.get_writer("gateway")
+        a = w.new_attempt()
+        w.emit("ingress", attempt_id=a, ingress_type="command")
+        w.emit("route_decision", attempt_id=a, route="propose")
+        # write a raw id into a stream file
+        p = next((self.d / "evidence").glob("*.jsonl"))
+        with open(p, "a") as f:
+            f.write('{"note":"424242"}\n')
+        vs = validate_streams(self.d / "evidence", forbidden=["424242"])
+        self.assertTrue(any("raw-id" in v for v in vs["violations"]))
+
+    def test_ingress_not_terminal_is_gap(self):
+        from eval.evidence_join import validate_streams
+        w = self.E.get_writer("gateway")
+        w.emit("ingress", attempt_id=w.new_attempt(), ingress_type="command")  # no terminal
+        vs = validate_streams(self.d / "evidence")
+        self.assertTrue(any("ingress-not-terminal" in g for g in vs["gaps"]))
 
 
 if __name__ == "__main__":

@@ -47,17 +47,41 @@ class DispatchResult:
 
 
 class Dispatcher:
-    def __init__(self, broker: Broker, registrar: Registrar, executor: Executor):
+    def __init__(self, broker: Broker, registrar: Registrar, executor: Executor, writer=None):
         self.broker = broker
         self.registrar = registrar
         self.executor = executor
+        self.writer = writer   # EvidenceWriter or None (evidence best-effort in the dispatcher)
 
-    def dispatch(self, action_id: str, claimed_hash: str, prov: Provenance) -> DispatchResult:
+    def _ev(self, kind, **fields):
+        if self.writer is None:
+            return
+        try:
+            self.writer.emit(kind, **fields)
+        except Exception:
+            pass  # registrar stays authoritative; the joiner reports a gap
+
+    def dispatch(self, action_id: str, claimed_hash: str, prov: Provenance,
+                 attempt_id: str = "") -> DispatchResult:
+        # 0. pre-claim projection gate (opus step-3): ensure the approval evidence exists BEFORE
+        # claiming. If the emit fails, SKIP the grant (no claim); it retries next poll. This makes
+        # "no execution without approval evidence" hold by construction (covers a crash between
+        # approve() and the adapter's emit).
+        if self.writer is not None:
+            try:
+                self.writer.emit("approval_decision", attempt_id=attempt_id, action_id=action_id,
+                                 action_hash=claimed_hash, decision="granted", repaired=True)
+            except Exception:
+                return DispatchResult(action_id, "rejected",
+                                      {"reason": "approval evidence unavailable"})
+        self._attempt = attempt_id
         # 1. atomic single-use claim (drift/replay/provenance/expiry enforced in broker)
         try:
             frozen = self.broker.claim(action_id, claimed_hash, prov)
         except BrokerError as e:
             self._log_reject(action_id, claimed_hash, e.reason)
+            self._ev("reconcile", attempt_id=attempt_id, action_id=action_id,
+                     action_hash=claimed_hash, decision=f"reject:{e.reason}")
             return DispatchResult(action_id, "rejected", {"reason": str(e)})
         # 2. record the claim BEFORE the self-check, held check, and side effect (durability for
         # reconciliation; opus P2: every outcome path — self-check fail, held reject, execute —
@@ -67,6 +91,8 @@ class Dispatcher:
             event_id=f"{action_id}:claim", action_id=action_id,
             action_hash=frozen.action_hash, kind="claim",
             detail={"runtime_label": runtime_label}))
+        self._ev("claim", attempt_id=attempt_id, action_id=action_id,
+                 action_hash=frozen.action_hash, runtime_label=runtime_label)
         # 3. defense in depth: re-verify the frozen hash
         if not verify_frozen(frozen):
             self._log_outcome(action_id, frozen.action_hash, "failed",
@@ -108,6 +134,7 @@ class Dispatcher:
         for sp in self.broker.spent_actions():
             action_id = sp["action_id"]
             seen.add(action_id)
+            self._attempt = sp.get("attempt_id") or ""
             # prefer the broker-persisted hash (survives a missing registrar claim)
             h = sp.get("action_hash") or self._hash_for(action_id)
             results.append(self._reconcile_one(action_id, sp.get("runtime_label"), h))
@@ -165,6 +192,9 @@ class Dispatcher:
         self.registrar.append(AuditEvent(
             event_id=f"{action_id}:outcome:{status}", action_id=action_id, action_hash=h,
             kind="outcome", detail={"status": status, **detail}))
+        self._ev("outcome", attempt_id=getattr(self, "_attempt", ""), action_id=action_id,
+                 action_hash=h, status=status,
+                 runtime_label=detail.get("runtime_label"))
 
     def _log_reject(self, action_id, h, reason):
         # event_id includes the reason code so a SECOND, different rejection is not lost to
@@ -172,6 +202,8 @@ class Dispatcher:
         self.registrar.append(AuditEvent(
             event_id=f"{action_id or 'req'}:reject:{reason}", action_id=action_id or "req",
             action_hash=h, kind="reject", detail={"reason": reason}))
+        self._ev("reconcile", attempt_id=getattr(self, "_attempt", ""),
+                 action_id=action_id or "req", action_hash=h, decision=f"reject:{reason}")
 
 
 # --- self-test with a fake executor --------------------------------------------

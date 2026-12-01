@@ -44,6 +44,18 @@ _APPROVAL_TTL_S = 600.0
 _STORE_VERSION = 1
 
 
+def _deployment_id_file() -> str:
+    """Single source of truth for the deployment id (file written by install.sh).
+
+    Reads HERMES02_STATE/deployment_id. Missing/empty -> "" (the grant is then non-executable
+    until evidence is repaired; the broker stays authoritative for identity/hash)."""
+    try:
+        p = Path(os.environ.get("HERMES02_STATE", "/var/lib/hermes02")) / "deployment_id"
+        return p.read_text().strip()
+    except OSError:
+        return ""
+
+
 @dataclass(frozen=True)
 class Provenance:
     """Captured at trusted ingress. The model cannot fabricate these."""
@@ -146,7 +158,7 @@ class Broker:
 
     # --- step 1: propose (model may trigger; broker freezes) ------------------
     def propose(self, raw_request: dict, resolve_manifest: Callable[[str, str], dict],
-                render: Callable[[PendingAction], str]) -> PendingAction:
+                render: Callable[[PendingAction], str], attempt_id: str = "") -> PendingAction:
         req = parse_request(raw_request)            # B1: positive admission, or raise
         frozen = freeze(req, resolve_manifest)      # B3: trusted resolve + content hash
         action_id = "act_" + uuid.uuid4().hex[:16]
@@ -169,6 +181,7 @@ class Broker:
                            "manifest": frozen.manifest, "action_hash": frozen.action_hash,
                            "executor_version": frozen.executor_version},
                 "created_at": pa.created_at, "display": pa.display,
+                "attempt_id": attempt_id,
             }
             self._write(data)
         return pa
@@ -186,7 +199,7 @@ class Broker:
                              created_at=p["created_at"], display=p["display"])
 
     # --- step 2: approve (fresh native owner message bound to the action) -----
-    def approve(self, action_id: str, prov: Provenance) -> None:
+    def approve(self, action_id: str, prov: Provenance, attempt_id: str = "") -> dict:
         if not prov.fresh_native:
             raise BrokerError("approval requires a fresh native owner message", reason="not_fresh_native")
         # the signer identity must be complete: a missing bot id cannot mint a grant
@@ -214,7 +227,7 @@ class Broker:
             now = time.time()
             if now - p["created_at"] > _APPROVAL_TTL_S:
                 raise BrokerError("pending plan expired; propose again", reason="expired")
-            data["grants"][action_id] = {
+            grant = {
                 "action_hash": p["frozen"]["action_hash"],
                 "owner_id": prov.owner_id, "chat_id": prov.chat_id, "bot_id": prov.bot_id,
                 "profile": prov.profile, "session_id": prov.session_id,
@@ -223,9 +236,14 @@ class Broker:
                 # closes the dual-write gap — the grant is the authoritative approval record;
                 # the audit "approval" event is a projection reconciled from it).
                 "approved_at": now, "update_ref": prov.update_ref,
-                "deployment_id": os.environ.get("HERMES02_DEPLOYMENT_ID", ""),
+                # single source of truth for deployment id (file, not env); the approval
+                # attempt is minted by the gateway command (opus step-3 plan).
+                "deployment_id": _deployment_id_file(),
+                "attempt_id": attempt_id,
             }
+            data["grants"][action_id] = grant
             self._write(data)
+        return grant
 
     def granted_actions(self) -> list[dict]:
         """Owner-approved, unspent, unexpired grants for the dispatcher to execute.
@@ -256,12 +274,18 @@ class Broker:
                 # audit-repair). Grants created before this field existed are not executed.
                 if not g.get("update_ref"):
                     continue
+                # require the approval attempt (opus step-3): no execution without an
+                # evidence attempt to join against.
+                if not g.get("attempt_id"):
+                    continue
                 out.append({
                     "action_id": action_id,
                     "action_hash": g["action_hash"],
                     "owner_id": g["owner_id"], "chat_id": g["chat_id"],
                     "bot_id": g["bot_id"], "profile": g["profile"],
                     "session_id": g["session_id"],
+                    "attempt_id": g["attempt_id"],
+                    "deployment_id": g.get("deployment_id", ""),
                 })
             except Exception:
                 # isolate a malformed record so it can't stall every later valid grant
@@ -276,6 +300,8 @@ class Broker:
         return [{"action_id": k, "runtime_label": v.get("runtime_label"),
                  "claimed_at": v.get("claimed_at"),
                  "action_hash": v.get("action_hash"),
+                 "attempt_id": v.get("attempt_id"),
+                 "deployment_id": v.get("deployment_id"),
                  "target": v.get("target"), "image": v.get("image")}
                 for k, v in self._read()["spent"].items()]
 
@@ -325,6 +351,8 @@ class Broker:
             data["spent"][action_id] = {"claimed_at": time.time(),
                                         "runtime_label": "rt_" + action_id,
                                         "action_hash": frozen.action_hash,
+                                        "attempt_id": g.get("attempt_id"),
+                                        "deployment_id": g.get("deployment_id"),
                                         "target": frozen.manifest.get("target"),
                                         "image": frozen.manifest.get("image")}
             self._write(data)

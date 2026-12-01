@@ -43,7 +43,7 @@ GOOD_MANIFEST = {"version": 1, "image": "img@sha256:abc", "ports": ["127.0.0.1:8
                  "mounts": [], "network": "bridge", "user": "1000", "capabilities": [],
                  "security": [], "entrypoint": "", "env_refs": [], "replace": None,
                  "target": "local", "mutable_tag": False}
-OWNER = "244055394"; CHAT = "244055394"; BOT = "8673101426"
+OWNER = "424242"; CHAT = "424242"; BOT = "999"
 
 
 class RecordingExecutor:

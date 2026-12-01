@@ -206,14 +206,106 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
     }
 
 
+def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dict:
+    """Step-3 minimal joiner: validate the private evidence streams (opus Q3).
+
+    Checks: schema + single deployment_id; per (producer,epoch) seq 0 == stream_open and
+    contiguous (hole/dup -> violation, torn tail -> gap); duplicate event_id with different
+    body -> violation; forbidden raw strings in the bytes -> violation; every ingress has a
+    terminal (route_decision|approval_decision) -> gap; with broker, every grant has a
+    granted approval_decision with same (action_id,attempt_id,action_hash) -> gap/mismatch.
+    """
+    from hermes02.evidence import load_streams  # local import; keeps join() import-light
+    violations: list[str] = []
+    gaps: list[str] = []
+    dir = Path(dir)
+    if not dir.exists():
+        return {"violations": [f"evidence-dir-missing:{dir}"], "gaps": []}
+    # forbidden raw strings anywhere in the bytes (step 3: no raw ids / text on disk)
+    for p in sorted(dir.glob("*.jsonl")):
+        try:
+            blob = p.read_text()
+        except OSError:
+            violations.append(f"torn-read:{p.name}")
+            continue
+        for s in forbidden:
+            if s and s in blob:
+                violations.append(f"raw-id-in-evidence:{p.name}:{s}")
+    streams = load_streams(dir)
+    dids: set[str] = set()
+    by_stream: dict[str, list[dict]] = {}
+    event_bodies: dict[str, dict] = {}
+    ingress_attempts: set[str] = set()
+    terminal_attempts: set[str] = set()
+    grant_evidence: dict[str, dict] = {}
+    for s in streams:
+        recs = s["records"]
+        if s["torn_tail"]:
+            gaps.append(f"torn-tail:{Path(s['path']).name}")
+        key = (recs[0].get("producer"), recs[0].get("stream_epoch")) if recs else (None, None)
+        by_stream.setdefault(key, []).extend(recs)
+        for r in recs:
+            dids.add(r.get("deployment_id"))
+            if r.get("kind") == "ingress":
+                ingress_attempts.add(r.get("attempt_id"))
+            if r.get("kind") in ("route_decision", "approval_decision"):
+                terminal_attempts.add(r.get("attempt_id"))
+            if r.get("kind") == "approval_decision" and r.get("decision") == "granted":
+                grant_evidence[r.get("action_id")] = r
+            eid = r.get("event_id")
+            if eid:
+                # compare SEMANTIC content only; observed_at/producer_seq/stream_epoch legitimately
+                # differ between a re-emit and the original (idempotent repair).
+                vol = ("producer_seq", "observed_at", "stream_epoch")
+                body = {k: v for k, v in r.items() if k not in vol}
+                if eid in event_bodies and event_bodies[eid] != body:
+                    violations.append(f"conflicting-event-id:{eid}")
+                event_bodies[eid] = body
+    if len(dids) > 1:
+        violations.append(f"multiple-deployment-ids:{sorted(d for d in dids if d)}")
+    # per-stream seq contiguity from 0 with stream_open at 0
+    for (producer, epoch), recs in by_stream.items():
+        seqs = [r.get("producer_seq") for r in recs]
+        if not recs or recs[0].get("kind") != "stream_open" or recs[0].get("producer_seq") != 0:
+            violations.append(f"no-stream-open:{producer}:{epoch}")
+        if seqs != list(range(len(seqs))):
+            violations.append(f"seq-not-contiguous:{producer}:{epoch}")
+    # attempt accounting: every ingress is terminal
+    for a in sorted(ingress_attempts):
+        if a and a not in terminal_attempts:
+            gaps.append(f"ingress-not-terminal:{a}")
+    # grant evidence: every grant has a matching granted approval_decision
+    if broker is not None:
+        for action_id, g in broker.get("grants", {}).items():
+            ev = grant_evidence.get(action_id)
+            if not ev:
+                gaps.append(f"grant-without-approval-evidence:{action_id}")
+                continue
+            if ev.get("attempt_id") != g.get("attempt_id") or \
+               ev.get("action_hash") != g.get("action_hash"):
+                violations.append(f"grant-evidence-mismatch:{action_id}")
+    return {"violations": violations, "gaps": gaps}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--broker", required=True)
     ap.add_argument("--audit", required=True)
     ap.add_argument("--containers", nargs="*", default=None)
+    ap.add_argument("--evidence", default=None, help="evidence dir -> validate_streams")
+    ap.add_argument("--forbid", nargs="*", default=[], help="raw strings that must not appear")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     res = join(_load(Path(a.broker)), _load(Path(a.audit)), a.containers)
+    if a.evidence:
+        vs = validate_streams(Path(a.evidence), broker=_load(Path(a.broker)),
+                              forbidden=a.forbid)
+        res["evidence_streams"] = vs
+        if vs["violations"]:
+            res["gate"]["shippable"] = False
+            res["gate"]["deterministic"] = False
+            res["gate"]["reasons"] = res["gate"].get("reasons", []) + \
+                [f"evidence:{v}" for v in vs["violations"]]
     txt = json.dumps(res, indent=2, ensure_ascii=False)
     if a.out:
         Path(a.out).write_text(txt)

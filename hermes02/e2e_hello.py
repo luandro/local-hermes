@@ -8,11 +8,11 @@ from hermes02.dispatcher import Dispatcher
 from hermes02.docker_executor import DockerExecutor
 
 d = Path(tempfile.mkdtemp())
-b = Broker(d/"broker.json", owner_id="244055394", chat_id="244055394")
+b = Broker(d/"broker.json", owner_id="424242", chat_id="424242")
 r = Registrar(d/"audit"/"audit.json")
 ex = DockerExecutor()
 disp = Dispatcher(b, r, ex)
-prov = Provenance("244055394","244055394","8673101426","default","e2e",fresh_native=True)
+prov = Provenance("424242","424242","999","default","e2e",fresh_native=True)
 
 # harmless manifest: hello-world, no ports/mounts, rootless
 def resolve(kind, slug):

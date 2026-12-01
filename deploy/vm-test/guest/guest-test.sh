@@ -219,8 +219,7 @@ EOF
           HERMES02_AUDIT=/var/lib/hermes02/audit/audit.json
           HERMES02_OWNER_ID=424242 HERMES02_CHAT_ID=424242 HERMES02_BOT_ID=999
           HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json
-          HERMES02_DEPLOYMENT_ID=vmtest-deploy-1
-          HERMES02_ALLOW_KWARGS_FALLBACK=1)
+          HERMES02_STATE=/var/lib/hermes02)
   DISP_DOCKER=(env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID"
                DOCKER_HOST="unix:///run/user/$DUID/docker.sock")
 
@@ -236,9 +235,11 @@ PY
     record "pc_propose" pass "proposed $AID (model turn blocked)"
     sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID" <<'PY' 2>/dev/null
 import sys
+from types import SimpleNamespace as NS
 from hermes02 import adapter as A
-print(A.on_aprovar(sys.argv[1], owner_id="424242", chat_id="424242", bot_id="999",
-                   profile="default", session_id="vm", fresh_native=True, update_id="upd-"+sys.argv[1]))
+src = NS(platform=NS(value="telegram"), chat_id="424242", chat_type="dm", user_id="424242",
+         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
+print(A.on_aprovar(sys.argv[1], source=src, session_id="vm"))
 PY
     # poll (<=40s) for the daemon to create exactly the rt_<id> container — no manual dispatch
     OK=0
@@ -284,9 +285,11 @@ PY
     # replay: a second /aprovar for the SAME id must NOT create a second container
     sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID" <<'PY' 2>/dev/null
 import sys
+from types import SimpleNamespace as NS
 from hermes02 import adapter as A
-A.on_aprovar(sys.argv[1], owner_id="424242", chat_id="424242", bot_id="999",
-             profile="default", session_id="vm", fresh_native=True, update_id="upd-"+sys.argv[1])
+src = NS(platform=NS(value="telegram"), chat_id="424242", chat_type="dm", user_id="424242",
+         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
+A.on_aprovar(sys.argv[1], source=src, session_id="vm")
 PY
     sleep 3
     N2="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null | grep -c "^rt_$AID")"
@@ -310,9 +313,11 @@ PY
   if [ -n "$WSID" ]; then
     WSRES="$(sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$WSID" <<'PY' 2>/dev/null
 import sys
+from types import SimpleNamespace as NS
 from hermes02 import adapter as A
-print(A.on_aprovar(sys.argv[1], owner_id="999999", chat_id="999999", bot_id="999",
-                   profile="default", session_id="vmws", fresh_native=True, update_id="upd-"+sys.argv[1]))
+src = NS(platform=NS(value="telegram"), chat_id="999999", chat_type="dm", user_id="999999",
+         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
+print(A.on_aprovar(sys.argv[1], source=src, session_id="vmws"))
 PY
 )"
     sleep 3
@@ -346,9 +351,11 @@ PY
   if [ -n "$AID2" ]; then
     sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID2" <<'PY' 2>/dev/null
 import sys
+from types import SimpleNamespace as NS
 from hermes02 import adapter as A
-A.on_aprovar(sys.argv[1], owner_id="424242", chat_id="424242", bot_id="999",
-             profile="default", session_id="vm2", fresh_native=True, update_id="upd-"+sys.argv[1])
+src = NS(platform=NS(value="telegram"), chat_id="424242", chat_type="dm", user_id="424242",
+         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
+A.on_aprovar(sys.argv[1], source=src, session_id="vm2")
 PY
     OK2=0
     for _ in $(seq 1 30); do
@@ -421,6 +428,22 @@ else
   record "idempotent_rerun" fail "audit head changed ($BEFORE_HEAD -> $AFTER_HEAD)"
 fi
 
+# evidence_stream_valid: private evidence streams are schema-valid + carry no raw ids (2770/0640)
+EV="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 PYTHONPATH=/opt/local-hermes python3 - <<'PY' 2>/dev/null
+import json
+from pathlib import Path
+from eval.evidence_join import validate_streams
+b = json.load(open("/var/lib/hermes02/broker.json"))
+vs = validate_streams(Path("/var/lib/hermes02/evidence"), broker=b, forbidden=["424242","999999"])
+print("OK" if not vs["violations"] else "VIOL:" + ";".join(vs["violations"]))
+PY
+)"
+if [ "$EV" = "OK" ]; then
+  record "evidence_stream_valid" pass "evidence streams schema-valid, no raw ids"
+else
+  record "evidence_stream_valid" fail "$EV"
+fi
+
 # evidence_join_clean: the full lifecycle join over the REAL broker+audit+containers is consistent
 EJ="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID" \
      DOCKER_HOST="unix:///run/user/$DUID/docker.sock" PYTHONPATH=/opt/local-hermes python3 - <<'PY' 2>/dev/null
@@ -466,7 +489,7 @@ req=[c for c in rows if c["status"]!="skip"]
 REQUIRED={"install_script","rootless_ping","positive_control","pc_hash_join",
           "replay_no_double","wrong_sender_denied","socket_denial","collector_outage",
           "reboot_survives","reboot_no_reexec","audit_chain_reboot","idempotent_rerun",
-          "evidence_join_clean"}
+          "evidence_stream_valid","evidence_join_clean"}
 by_id={c["case_id"]:c["status"] for c in rows}
 missing=sorted(REQUIRED-set(by_id))
 notpass=sorted(k for k in REQUIRED if by_id.get(k)!="pass")

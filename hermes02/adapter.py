@@ -35,9 +35,16 @@ from hermes02.registrar import AuditEvent, Registrar
 # The bot TOKEN stays in ~/.hermes/.env and is never read here.
 BROKER_PATH = Path(os.environ.get("HERMES02_BROKER", "/var/lib/hermes02/broker.json"))
 REGISTRAR_PATH = Path(os.environ.get("HERMES02_AUDIT", "/var/lib/hermes02/audit/audit.json"))
-OWNER_ID = os.environ.get("HERMES02_OWNER_ID", "244055394")
-CHAT_ID = os.environ.get("HERMES02_CHAT_ID", "244055394")
-BOT_ID = os.environ.get("HERMES02_BOT_ID", "8673101426")
+# trusted config: the ONLY owner/chat/bot the broker authorizes. Defaults are EMPTY (no real
+# ids committed); install.sh / the unit env sets them. A missing value => approval disabled.
+OWNER_ID = os.environ.get("HERMES02_OWNER_ID", "")
+CHAT_ID = os.environ.get("HERMES02_CHAT_ID", "")
+BOT_ID = os.environ.get("HERMES02_BOT_ID", "")
+
+# every SessionSource field the adapter reads. If the installed Hermes drops/renames one, the
+# provenance fails closed (source_schema) instead of silently trusting a partial source.
+SOURCE_READ_FIELDS = ("platform", "chat_id", "chat_type", "user_id", "is_bot",
+                      "message_id", "profile", "delivered_via_upstream_relay")
 
 _INSTALL_RE = re.compile(r"^\s*(?:instala|instale|instalar|sobe|deploy|rode|monta)\b.*$", re.I)
 
@@ -50,59 +57,48 @@ def _registrar() -> Registrar:
     return Registrar(REGISTRAR_PATH)
 
 
+def _writer():
+    """The gateway evidence writer, or raise EvidenceUnavailable (fail closed)."""
+    from hermes02.evidence import get_writer
+    return get_writer("gateway")
+
+
 def _prov_from_ctx(ctx_kwargs: dict) -> Provenance:
     """Capture provenance from the TRUSTED gateway context (never from model text).
 
     Real Hermes calls command handlers with ``source`` (a SessionSource), ``session_id``,
     ``session_key`` and ``platform`` ONLY (hermes_cli/plugin_command_dispatch.py) — it never
     passes owner/chat/bot/fresh_native/update_id. So we DERIVE the signer identity from the
-    trusted ``source`` (opus P2 fix):
+    trusted ``source``:
       owner_id   <- source.user_id
       chat_id    <- source.chat_id
       update_ref <- platform:chat_id:message_id  (update_id is never exposed to handlers)
       bot_id     <- trusted config (env, root-owned; not model-writable)
       fresh_native <- platform==telegram AND chat_type==dm AND not source.is_bot
-    A local/CLI source (not a telegram dm) yields fresh_native=False -> approval refused. The
-    explicit-kwargs path is kept ONLY for the VM/tests (which supply a native verdict directly).
+                      AND not delivered_via_upstream_relay AND message_id present
+    A local/CLI source (not a telegram dm), a missing field (source_schema), or no source at all
+    yields fresh_native=False -> approval refused. There is NO kwargs fallback (opus step-3).
     """
     src = ctx_kwargs.get("source")
-    if src is not None and hasattr(src, "chat_id") and hasattr(src, "user_id"):
-        plat = getattr(src, "platform", "")
-        plat = getattr(plat, "value", plat)
-        owner = getattr(src, "user_id", None)
-        chat = getattr(src, "chat_id", None)
-        mid = getattr(src, "message_id", None)
-        # fail closed: a telegram dm from a real (non-bot, non-relay) message with a message id.
-        # a missing message id, a relay-delivered message, a non-dm chat, or a missing chat_type
-        # is NOT a fresh native owner message.
-        fresh = (str(plat).lower() == "telegram"
-                 and getattr(src, "chat_type", None) == "dm"
-                 and not getattr(src, "is_bot", False)
-                 and not getattr(src, "delivered_via_upstream_relay", False)
-                 and mid is not None)
-        upd = "" if mid is None else f"{plat}:{chat}:{mid}"
-        return Provenance(
-            owner_id="" if owner is None else str(owner),
-            chat_id="" if chat is None else str(chat),
-            bot_id=str(BOT_ID), profile=str(getattr(src, "profile", None) or "default"),
-            session_id=str(ctx_kwargs.get("session_id") or ""),
-            fresh_native=fresh, update_ref=upd)
-    # fallback (harness/tests ONLY): explicit native verdict supplied by the caller. Disabled in
-    # production (no Hermes surface passes fresh_native) unless HERMES02_ALLOW_KWARGS_FALLBACK is set.
-    if not os.environ.get("HERMES02_ALLOW_KWARGS_FALLBACK"):
+    if src is None or not all(hasattr(src, f) for f in SOURCE_READ_FIELDS):
+        # no source, or a source missing a field we depend on -> fail closed.
         return Provenance("", "", "", "default", "", fresh_native=False, update_ref="")
-    owner = ctx_kwargs.get("owner_id")
-    chat = ctx_kwargs.get("chat_id")
-    bot = ctx_kwargs.get("bot_id")
+    plat = getattr(src.platform, "value", src.platform)
+    owner = src.user_id
+    chat = src.chat_id
+    mid = src.message_id
+    fresh = (str(plat).lower() == "telegram"
+             and src.chat_type == "dm"
+             and not src.is_bot
+             and not src.delivered_via_upstream_relay
+             and mid is not None)
+    upd = "" if mid is None else f"{plat}:{chat}:{mid}"
     return Provenance(
         owner_id="" if owner is None else str(owner),
         chat_id="" if chat is None else str(chat),
-        bot_id="" if bot is None else str(bot),
-        profile=str(ctx_kwargs.get("profile") or "default"),
+        bot_id=str(BOT_ID), profile=str(src.profile or "default"),
         session_id=str(ctx_kwargs.get("session_id") or ""),
-        fresh_native=ctx_kwargs.get("fresh_native") is True,
-        update_ref=str(ctx_kwargs.get("update_id") or ""),
-    )
+        fresh_native=fresh, update_ref=upd)
 
 
 def _resolve_manifest(kind: str, slug: str) -> dict:
@@ -156,20 +152,65 @@ def _render(pa) -> str:
 
 def on_pre_llm_call(**kwargs: Any) -> dict:
     msg = kwargs.get("user_message") or ""
-    if not _INSTALL_RE.match(msg or ""):
-        return {}
     m = re.search(r"(?:instala|instale|instalar|sobe|deploy|rode|monta)\s+([a-z0-9_-]+)", msg, re.I)
-    if not m:
+    is_install = bool(_INSTALL_RE.match(msg or "")) and bool(m)
+    # observation path (non-install): best-effort evidence, never block the turn on it.
+    try:
+        w = _writer()
+    except Exception:
+        if is_install:
+            # install path: no evidence -> do NOT propose (fail closed).
+            return {"action": "block",
+                    "message": "Não consigo registrar evidência (stream indisponível). "
+                               "A instalação foi bloqueada; verifique o HERMES-02."}
+        return {}
+    turn_id = str(kwargs.get("turn_id") or "")
+    if turn_id:
+        aid = w.attempt_for_turn(turn_id)
+        reason_code = ""
+    else:
+        aid = w.new_attempt()
+        reason_code = "no_turn_id"
+    sender = kwargs.get("sender_id")
+    try:
+        w.emit("ingress", attempt_id=aid, ingress_type="message",
+               sender_ref=w.ref("sender", sender), chat_ref=w.ref("chat", kwargs.get("chat_id")),
+               fresh_native=None, reason_code=reason_code)
+    except Exception:
+        if is_install:
+            return {"action": "block",
+                    "message": "Não consigo registrar evidência (ingress). Instalação bloqueada."}
+        return {}
+    if not is_install:
+        try:
+            w.emit("route_decision", attempt_id=aid, route="model", model_invoked="unknown")
+        except Exception:
+            pass
         return {}
     slug = m.group(1).lower()
     try:
         pa = _broker().propose({"kind": "selfhost-install", "params": {"slug": slug}},
-                               _resolve_manifest, _render)
-        _registrar().append(AuditEvent(f"{pa.action_id}:proposal", pa.action_id,
-                                       pa.frozen.action_hash, "proposal",
-                                       {"display": pa.display}))
-    except (AdmissionError, BrokerError):
+                               _resolve_manifest, _render, attempt_id=aid)
+    except (AdmissionError, BrokerError) as e:
+        try:
+            w.emit("route_decision", attempt_id=aid, route="ignored",
+                   reason_code=f"admission_rejected:{getattr(e, 'reason', 'admission')}")
+        except Exception:
+            pass
         return {}
+    try:
+        w.emit("proposal", attempt_id=aid, action_id=pa.action_id,
+               action_hash=pa.frozen.action_hash, slug=pa.frozen.slug,
+               display_sha256=__import__("hashlib").sha256(pa.display.encode()).hexdigest())
+        w.emit("route_decision", attempt_id=aid, route="propose", model_invoked=False,
+               action_id=pa.action_id)
+    except Exception:
+        # proposal evidence failed after the broker froze: do not show a plan we can't evidence.
+        return {"action": "block",
+                "message": "Não consigo registrar a evidência do plano. Nada foi proposto."}
+    _registrar().append(AuditEvent(f"{pa.action_id}:proposal", pa.action_id,
+                                   pa.frozen.action_hash, "proposal",
+                                   {"display": pa.display}))
     return {"action": "block", "message": pa.display}
 
 
@@ -184,6 +225,16 @@ def on_pre_tool_call(tool_name: str, args: dict, **kwargs: Any) -> Optional[dict
                     and "--recommend" not in low and "--update" not in low)
     docker_run = ("docker run" in low) or ("docker container run" in low) or                  ("docker compose up" in low) or ("docker-compose up" in low)
     if install_path or docker_run:
+        # best-effort evidence: a block must NEVER become an allow on an evidence failure.
+        try:
+            w = _writer()
+            tid = str(kwargs.get("turn_id") or "")
+            parent = w.attempt_for_turn(tid) if tid else None
+            aid = w.attempt_for_tool(str(kwargs.get("tool_call_id") or "")) or w.new_attempt()
+            w.emit("route_decision", attempt_id=aid, parent_attempt_id=parent,
+                   route="tool_blocked", model_invoked=False)
+        except Exception:
+            pass
         return {"action": "block",
                 "message": "Instalações/containers passam pelo despachante não-root. "
                            "Peça a instalação e use /aprovar <id do plano>; o despachante executa."}
@@ -196,14 +247,39 @@ def on_aprovar(raw_args: str, **kwargs: Any) -> str:
         return "Uso: /aprovar <action_id>\nAprova o plano exato mostrado (expira em 10 min)."
     action_id = argv[0]
     prov = _prov_from_ctx(kwargs)
+    # exact order (opus step-3 Q2): writer -> ingress -> broker.approve -> approval_decision.
     try:
-        _broker().approve(action_id, prov)
-        _registrar().append(AuditEvent(f"{action_id}:approval", action_id,
-                                       _broker()._read()["grants"][action_id]["action_hash"],
-                                       "approval", {"owner": prov.owner_id,
-                                                    "update_ref": prov.update_ref}))
+        w = _writer()
+    except Exception:
+        return "Não aprovei: evidência indisponível"
+    mid = prov.update_ref
+    attempt = w.attempt_for_command(mid) if mid else w.new_attempt()
+    try:
+        w.emit("ingress", attempt_id=attempt, ingress_type="command",
+               update_ref=w.ref("update", mid) if mid else "",
+               sender_ref=w.ref("sender", prov.owner_id), chat_ref=w.ref("chat", prov.chat_id),
+               fresh_native=prov.fresh_native, action_id=action_id)
+    except Exception:
+        return "Não aprovei: evidência indisponível"
+    try:
+        grant = _broker().approve(action_id, prov, attempt_id=attempt)
     except BrokerError as e:
+        try:
+            w.emit("approval_decision", attempt_id=attempt, action_id=action_id,
+                   action_hash="", decision="denied", reason_code=e.reason)
+        except Exception:
+            pass
         return f"Não aprovei: {e}"
+    # grant exists; emit the granted projection. If this fails, do NOT report a refusal — the
+    # dispatcher's pre-claim projection will emit it (or block execution).
+    try:
+        w.emit("approval_decision", attempt_id=attempt, action_id=action_id,
+               action_hash=grant["action_hash"], decision="granted")
+    except Exception:
+        pass
+    _registrar().append(AuditEvent(f"{action_id}:approval", action_id, grant["action_hash"],
+                                   "approval", {"owner_ref": w.ref("owner", prov.owner_id),
+                                                "update_ref": prov.update_ref}))
     return f"Aprovado: {action_id}. O despachante pode executar agora."
 
 
