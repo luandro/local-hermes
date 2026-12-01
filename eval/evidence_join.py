@@ -257,7 +257,13 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
                 # index by attempt_id (NOT action_id): a second /aprovar with a new message id
                 # gets a new attempt; check the GRANT's own attempt, not the last one (opus Q3#1).
                 if r.get("ingress_type") == "command":
-                    cmd_ingress[r.get("attempt_id")] = r
+                    # keep a gateway, non-repaired, fresh-native ingress per attempt; a later
+                    # redelivery with fresh_native=False must NOT clobber it (opus nit 1).
+                    prev = cmd_ingress.get(r.get("attempt_id"))
+                    if prev is None or (r.get("producer") == "gateway"
+                                        and not r.get("repaired")
+                                        and r.get("fresh_native") is True):
+                        cmd_ingress[r.get("attempt_id")] = r
             if r.get("kind") in ("route_decision", "approval_decision"):
                 terminal_attempts.add(r.get("attempt_id"))
             if r.get("kind") == "approval_decision" and r.get("decision") == "granted":
@@ -290,6 +296,13 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
     # (opus #1, Q3#1). A repaired-only record is a gap (a failure in a fresh VM run).
     if broker is not None:
         for action_id, g in broker.get("grants", {}).items():
+            # deployment_id cross-check runs for EVERY grant, even repaired-only (opus nit).
+            gd = g.get("deployment_id")
+            if not gd:
+                violations.append(f"grant-empty-deployment-id:{action_id}")
+            # empty attempt_id is a violation (like empty deployment_id) — opus nit 2.
+            if not g.get("attempt_id"):
+                violations.append(f"grant-empty-attempt-id:{action_id}")
             recs = grant_evidence.get(action_id, [])
             gw = [r for r in recs if r.get("producer") == "gateway" and not r.get("repaired")]
             if not gw:
@@ -309,11 +322,7 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
             ing = cmd_ingress.get(g.get("attempt_id"))
             if not ing or ing.get("action_id") != action_id or ing.get("fresh_native") is not True:
                 gaps.append(f"grant-without-ingress:{action_id}")
-            # deployment_id cross-check (opus Q4): an empty grant deployment_id is a violation
-            gd = g.get("deployment_id")
-            if not gd:
-                violations.append(f"grant-empty-deployment-id:{action_id}")
-            else:
+            if gd:
                 sd = {r.get("deployment_id") for r in recs if r.get("deployment_id")}
                 if sd and gd not in sd:
                     violations.append(f"grant-deployment-id-mismatch:{action_id}")

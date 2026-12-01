@@ -278,6 +278,73 @@ class ValidateStreamsTest(unittest.TestCase):
         vs = validate_streams(self.d / "evidence", broker=b._read())
         self.assertTrue(any("grant-empty-deployment-id" in v for v in vs["violations"]))
 
+    def test_grant_evidence_mismatch_and_ingress_variants(self):
+        from eval.evidence_join import validate_streams
+        from hermes02.broker import Broker, Provenance
+        b = Broker(self.d / "b.json", owner_id="o1", chat_id="c1")
+        resolve = lambda k, s: {"version": 1, "image": "i@sha256:a", "ports": [], "mounts": [],
+                                "network": "bridge", "user": "1000", "capabilities": [],
+                                "security": [], "entrypoint": "", "env_refs": [], "replace": None}
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       resolve, lambda p: "p", attempt_id="at_prop")
+        b.approve(pa.action_id, Provenance("o1", "c1", "b1", "default", "s1",
+                                           fresh_native=True, update_ref="u1"),
+                  attempt_id="at_appr")
+        w = self.E.get_writer("gateway")
+        # wrong hash on the granted approval -> grant-evidence-mismatch
+        w.emit("ingress", attempt_id="at_appr", ingress_type="command", fresh_native=True,
+               action_id=pa.action_id)
+        w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
+               action_hash="WRONG", decision="granted")
+        vs = validate_streams(self.d / "evidence", broker=b._read())
+        self.assertTrue(any("grant-evidence-mismatch" in v for v in vs["violations"]))
+
+    def test_grant_without_ingress_when_fresh_native_false(self):
+        from eval.evidence_join import validate_streams
+        from hermes02.broker import Broker, Provenance
+        b = Broker(self.d / "b.json", owner_id="o1", chat_id="c1")
+        resolve = lambda k, s: {"version": 1, "image": "i@sha256:a", "ports": [], "mounts": [],
+                                "network": "bridge", "user": "1000", "capabilities": [],
+                                "security": [], "entrypoint": "", "env_refs": [], "replace": None}
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       resolve, lambda p: "p", attempt_id="at_prop")
+        b.approve(pa.action_id, Provenance("o1", "c1", "b1", "default", "s1",
+                                           fresh_native=True, update_ref="u1"),
+                  attempt_id="at_appr")
+        w = self.E.get_writer("gateway")
+        # ingress present but fresh_native=False -> grant-without-ingress
+        w.emit("ingress", attempt_id="at_appr", ingress_type="command", fresh_native=False,
+               action_id=pa.action_id)
+        w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
+               action_hash="h", decision="granted")
+        vs = validate_streams(self.d / "evidence", broker=b._read())
+        self.assertTrue(any("grant-without-ingress" in g for g in vs["gaps"]))
+
+    def test_grant_deployment_id_mismatch(self):
+        from eval.evidence_join import validate_streams
+        from hermes02.broker import Broker, Provenance
+        import os
+        b = Broker(self.d / "b.json", owner_id="o1", chat_id="c1")
+        resolve = lambda k, s: {"version": 1, "image": "i@sha256:a", "ports": [], "mounts": [],
+                                "network": "bridge", "user": "1000", "capabilities": [],
+                                "security": [], "entrypoint": "", "env_refs": [], "replace": None}
+        pa = b.propose({"kind": "selfhost-install", "params": {"slug": "x"}},
+                       resolve, lambda p: "p", attempt_id="at_prop")
+        w = self.E.get_writer("gateway")  # stream deployment = deploy-x
+        # approve with a DIFFERENT deployment id file present
+        other = self.d / "other"; other.mkdir()
+        (other / "deployment_id").write_text("deploy-OTHER\n")
+        os.environ["HERMES02_STATE"] = str(other)
+        b.approve(pa.action_id, Provenance("o1", "c1", "b1", "default", "s1",
+                                           fresh_native=True, update_ref="u1"),
+                  attempt_id="at_appr")
+        w.emit("ingress", attempt_id="at_appr", ingress_type="command", fresh_native=True,
+               action_id=pa.action_id)
+        w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
+               action_hash="h", decision="granted")
+        vs = validate_streams(self.d / "evidence", broker=b._read())
+        self.assertTrue(any("grant-deployment-id-mismatch" in v for v in vs["violations"]))
+
     def test_repaired_only_approval_is_gap(self):
         from eval.evidence_join import validate_streams
         from hermes02.broker import Broker, Provenance

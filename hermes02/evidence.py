@@ -165,7 +165,10 @@ class EvidenceWriter:
                 env["versions"] = fields.get("versions")
             else:
                 env["versions"] = self._versions()
-            env.update(fields)
+            # never let a caller overwrite the envelope (producer/deployment_id/seq/kind/...)
+            for k, v in fields.items():
+                if k not in env:
+                    env[k] = v
             line = (json.dumps(env, sort_keys=True, separators=(",", ":"),
                                ensure_ascii=False) + "\n")
             try:
