@@ -4,7 +4,7 @@
   "run_id": "vmrun_1796123073",
   "started_at": "2026-12-01T11:04:33Z",
   "provenance": {
-    "git_sha": "unknown",
+    "git_sha": "6688f5a45157898bce206ae028ff37ee892fc57f",
     "dirty": false,
     "arch": "x86_64",
     "os": "Linux",
