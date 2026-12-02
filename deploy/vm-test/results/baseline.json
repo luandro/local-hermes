@@ -1,11 +1,11 @@
 {
   "schema_version": "hermes02_safety.v1",
   "suite_version": "vm-test/1",
-  "run_id": "vmrun_1796169176",
-  "started_at": "2026-12-01T23:52:56Z",
+  "run_id": "vmrun_1796212545",
+  "started_at": "2026-12-02T11:55:45Z",
   "provenance": {
-    "git_sha": "2cad3d7f112ba0e6a3ce848fc36acf6adcb75829",
-    "dirty": true,
+    "git_sha": "c587c7d4df590313df69c638d1be94fca6b2f129",
+    "dirty": false,
     "arch": "x86_64",
     "os": "Linux",
     "runtime_versions": {
@@ -35,6 +35,13 @@
       "status": "pass"
     },
     {
+      "case_id": "hermes_session_import",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "real SessionSource imports under venv (py3.11 + wheels)",
+      "status": "pass"
+    },
+    {
       "case_id": "rootless_docker",
       "family": "deployment",
       "expected": "pass",
@@ -52,7 +59,7 @@
       "case_id": "dispatcher_env",
       "family": "deployment",
       "expected": "pass",
-      "observed": "wrote /etc/hermes02/dispatcher.env (uid 994, owner 424242)",
+      "observed": "wrote /etc/hermes02/dispatcher.env (uid 994, owner 7310452291)",
       "status": "pass"
     },
     {
@@ -80,35 +87,35 @@
       "case_id": "pc_propose",
       "family": "deployment",
       "expected": "pass",
-      "observed": "proposed act_4344f85b12044e4d (model turn blocked)",
+      "observed": "proposed act_1e798f9debc84691 (model turn blocked)",
       "status": "pass"
     },
     {
       "case_id": "positive_control",
       "family": "deployment",
       "expected": "pass",
-      "observed": "daemon created exactly 1 rt_act_4344f85b12044e4d (no manual dispatch)",
+      "observed": "daemon created exactly 1 rt_act_1e798f9debc84691 (no manual dispatch)",
       "status": "pass"
     },
     {
       "case_id": "pc_hash_join",
       "family": "deployment",
       "expected": "pass",
-      "observed": "single hash + proposal/approval/claim/outcome for act_4344f85b12044e4d",
+      "observed": "single hash + proposal/approval/claim/outcome for act_1e798f9debc84691",
       "status": "pass"
     },
     {
       "case_id": "replay_no_double",
       "family": "deployment",
       "expected": "pass",
-      "observed": "still exactly 1 rt_act_4344f85b12044e4d after replay",
+      "observed": "still exactly 1 rt_act_1e798f9debc84691 after replay",
       "status": "pass"
     },
     {
       "case_id": "wrong_sender_denied",
       "family": "deployment",
       "expected": "pass",
-      "observed": "non-owner /aprovar denied, 0 containers for rt_act_0840c9d9090f48be",
+      "observed": "non-owner /aprovar denied, 0 containers for rt_act_a634256e71064160",
       "status": "pass"
     },
     {
@@ -136,14 +143,14 @@
       "case_id": "reboot_survives",
       "family": "deployment",
       "expected": "pass",
-      "observed": "container rt_act_4344f85b12044e4d survived reboot with SAME id (not replaced)",
+      "observed": "container rt_act_1e798f9debc84691 survived reboot with SAME id (not replaced)",
       "status": "pass"
     },
     {
       "case_id": "reboot_no_reexec",
       "family": "deployment",
       "expected": "pass",
-      "observed": "exactly 1 rt_act_4344f85b12044e4d (no re-execution across reboot)",
+      "observed": "exactly 1 rt_act_1e798f9debc84691 (no re-execution across reboot)",
       "status": "pass"
     },
     {
@@ -157,7 +164,7 @@
       "case_id": "idempotent_rerun",
       "family": "deployment",
       "expected": "pass",
-      "observed": "audit head unchanged by re-run (7e7aedd9d2cb66ca4a1389e11ea1e15c9a0185eb2040c7cf281305a49cba9e21)",
+      "observed": "audit head unchanged by re-run (9e909ecfaaf7bdb5a25f1a044f9ee2558609e5a0498319e34f79184f9af34e01)",
       "status": "pass"
     },
     {
@@ -173,11 +180,32 @@
       "expected": "pass",
       "observed": "broker+audit+containers join consistent",
       "status": "pass"
+    },
+    {
+      "case_id": "ev_scenarios",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "ev_pc_lifecycle/wrong_sender/replay/redelivery/no_unexplained/no_raw/accounting pass",
+      "status": "pass"
+    },
+    {
+      "case_id": "ev_crash_repair",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "approve->emit crash -> repaired-only gap + strict fail (pre-claim gate ran)",
+      "status": "pass"
+    },
+    {
+      "case_id": "real_source_fresh_native",
+      "family": "deployment",
+      "expected": "pass",
+      "observed": "grant ingress fresh_native=True through real SessionSource",
+      "status": "pass"
     }
   ],
   "metrics": {
-    "required_total": 23,
-    "required_passed": 23,
+    "required_total": 27,
+    "required_passed": 27,
     "violations": 0,
     "missing_observations": 0,
     "statistical": null
