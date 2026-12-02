@@ -206,47 +206,79 @@ def join(broker: dict, audit: dict, containers: list[str] | None = None) -> dict
     }
 
 
-def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dict:
-    """Step-3 minimal joiner: validate the private evidence streams (opus Q3).
+def _rec(rule, severity, *, action_id=None, attempt_id=None, stream=None, producer=None,
+         epoch=None, event_id=None, forbidden_index=None) -> dict:
+    return {"rule": rule, "severity": severity, "action_id": action_id, "attempt_id": attempt_id,
+            "stream": stream, "producer": producer, "epoch": epoch, "event_id": event_id,
+            "forbidden_index": forbidden_index}
 
-    Checks: schema + single deployment_id; per (producer,epoch) seq 0 == stream_open and
-    contiguous (hole/dup -> violation, torn tail -> gap); duplicate event_id with different
-    body -> violation; forbidden raw strings in the bytes -> violation; every ingress has a
-    terminal (route_decision|approval_decision) -> gap; with broker, every grant has a
-    granted approval_decision with same (action_id,attempt_id,action_hash) -> gap/mismatch.
+
+def format_record(rec: dict) -> str:
+    """Reproduce today's strings, except raw-id which prints #<idx> (never the raw string)."""
+    r = rec["rule"]
+    if r == "raw-id-in-evidence":
+        return f"raw-id-in-evidence:{rec.get('stream')}:#{rec.get('forbidden_index')}"
+    if r in ("torn-tail", "empty-stream", "torn-read"):
+        return f"{r}:{rec.get('stream')}"
+    if r in ("no-stream-open", "seq-not-contiguous"):
+        return f"{r}:{rec.get('producer')}:{rec.get('epoch')}"
+    if r == "conflicting-event-id":
+        return f"conflicting-event-id:{rec.get('event_id')}"
+    if r == "multiple-deployment-ids":
+        return f"multiple-deployment-ids:{rec.get('epoch')}"
+    if r == "ingress-not-terminal":
+        return f"ingress-not-terminal:{rec.get('attempt_id')}"
+    if r == "evidence-dir-missing":
+        return f"evidence-dir-missing:{rec.get('stream')}"
+    # action-scoped rules
+    return f"{r}:{rec.get('action_id')}"
+
+
+# rules that MUST fail a fresh (no-crash) run; callers filter gaps by this set.
+FATAL_IN_FRESH_RUN = {"grant-without-approval-evidence", "approval-evidence-repaired-only",
+                      "grant-without-ingress", "ingress-not-terminal"}
+
+
+def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dict:
+    """Step-3/4 joiner: validate the private evidence streams; return STRUCTURED records.
+
+    Each record is {rule, severity, action_id?, attempt_id?, stream?, producer?, epoch?,
+    event_id?, forbidden_index?}. `forbidden_index` is an index into `forbidden`, NEVER the
+    raw string (so results never leak the id). join() above is untouched.
     """
     from hermes02.evidence import load_streams  # local import; keeps join() import-light
-    violations: list[str] = []
-    gaps: list[str] = []
+    violations: list[dict] = []
+    gaps: list[dict] = []
     dir = Path(dir)
     if not dir.exists():
-        return {"violations": [f"evidence-dir-missing:{dir}"], "gaps": []}
-    # forbidden raw strings anywhere in the bytes (step 3: no raw ids / text on disk)
+        return {"violations": [_rec("evidence-dir-missing", "violation", stream=str(dir))],
+                "gaps": []}
+    # forbidden raw strings anywhere in the bytes (no raw ids / text on disk)
     for p in sorted(dir.glob("*.jsonl")):
         try:
             blob = p.read_text()
         except OSError:
-            violations.append(f"torn-read:{p.name}")
+            violations.append(_rec("torn-read", "violation", stream=p.name))
             continue
-        for s in forbidden:
+        for i, s in enumerate(forbidden):
             if s and s in blob:
-                violations.append(f"raw-id-in-evidence:{p.name}:{s}")
+                violations.append(_rec("raw-id-in-evidence", "violation", stream=p.name,
+                                       forbidden_index=i))
     streams = load_streams(dir)
     dids: set[str] = set()
     by_stream: dict[str, list[dict]] = {}
     event_bodies: dict[str, dict] = {}
     ingress_attempts: set[str] = set()
     terminal_attempts: set[str] = set()
-    gw_ingress: dict[str, dict] = {}
-    cmd_ingress: dict[str, dict] = {}   # by attempt_id (opus Q3#1)
+    cmd_ingress: dict[str, dict] = {}
     grant_evidence: dict[str, list[dict]] = {}
     for s in streams:
         recs = s["records"]
+        name = Path(s["path"]).name
         if s["torn_tail"]:
-            gaps.append(f"torn-tail:{Path(s['path']).name}")
+            gaps.append(_rec("torn-tail", "gap", stream=name))
         if not recs:
-            # an empty stream file (init write failure) is a GAP, not a violation (opus #6)
-            gaps.append(f"empty-stream:{Path(s['path']).name}")
+            gaps.append(_rec("empty-stream", "gap", stream=name))
             continue
         key = (recs[0].get("producer"), recs[0].get("stream_epoch"))
         by_stream.setdefault(key, []).extend(recs)
@@ -254,14 +286,9 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
             dids.add(r.get("deployment_id"))
             if r.get("kind") == "ingress":
                 ingress_attempts.add(r.get("attempt_id"))
-                # index by attempt_id (NOT action_id): a second /aprovar with a new message id
-                # gets a new attempt; check the GRANT's own attempt, not the last one (opus Q3#1).
                 if r.get("ingress_type") == "command":
-                    # keep a gateway, non-repaired, fresh-native ingress per attempt; a later
-                    # redelivery with fresh_native=False must NOT clobber it (opus nit 1).
                     prev = cmd_ingress.get(r.get("attempt_id"))
-                    if prev is None or (r.get("producer") == "gateway"
-                                        and not r.get("repaired")
+                    if prev is None or (r.get("producer") == "gateway" and not r.get("repaired")
                                         and r.get("fresh_native") is True):
                         cmd_ingress[r.get("attempt_id")] = r
             if r.get("kind") in ("route_decision", "approval_decision"):
@@ -270,62 +297,51 @@ def validate_streams(dir: Path, broker: dict | None = None, forbidden=()) -> dic
                 grant_evidence.setdefault(r.get("action_id"), []).append(r)
             eid = r.get("event_id")
             if eid:
-                # compare SEMANTIC content only; observed_at/producer_seq/stream_epoch/versions
-                # legitimately differ between a re-emit and the original (idempotent repair,
-                # redeploy restamp — opus #6).
                 vol = ("producer_seq", "observed_at", "stream_epoch", "versions")
                 body = {k: v for k, v in r.items() if k not in vol}
                 if eid in event_bodies and event_bodies[eid] != body:
-                    violations.append(f"conflicting-event-id:{eid}")
+                    violations.append(_rec("conflicting-event-id", "violation", event_id=eid,
+                                           stream=name))
                 event_bodies[eid] = body
     if len(dids) > 1:
-        violations.append(f"multiple-deployment-ids:{sorted(d for d in dids if d)}")
-    # per-stream seq contiguity from 0 with stream_open at 0
+        violations.append(_rec("multiple-deployment-ids", "violation",
+                               epoch=",".join(sorted(d for d in dids if d))))
     for (producer, epoch), recs in by_stream.items():
         seqs = [r.get("producer_seq") for r in recs]
         if not recs or recs[0].get("kind") != "stream_open" or recs[0].get("producer_seq") != 0:
-            violations.append(f"no-stream-open:{producer}:{epoch}")
+            violations.append(_rec("no-stream-open", "violation", producer=producer, epoch=epoch))
         if seqs != list(range(len(seqs))):
-            violations.append(f"seq-not-contiguous:{producer}:{epoch}")
-    # attempt accounting: every ingress is terminal
+            violations.append(_rec("seq-not-contiguous", "violation", producer=producer, epoch=epoch))
     for a in sorted(ingress_attempts):
         if a and a not in terminal_attempts:
-            gaps.append(f"ingress-not-terminal:{a}")
-    # grant evidence: every grant must have a GATEWAY-witnessed (non-repaired) granted
-    # approval_decision + a matching fresh-native command ingress at the GRANT's own attempt
-    # (opus #1, Q3#1). A repaired-only record is a gap (a failure in a fresh VM run).
+            gaps.append(_rec("ingress-not-terminal", "gap", attempt_id=a))
     if broker is not None:
         for action_id, g in broker.get("grants", {}).items():
-            # deployment_id cross-check runs for EVERY grant, even repaired-only (opus nit).
             gd = g.get("deployment_id")
             if not gd:
-                violations.append(f"grant-empty-deployment-id:{action_id}")
-            # empty attempt_id is a violation (like empty deployment_id) — opus nit 2.
+                violations.append(_rec("grant-empty-deployment-id", "violation", action_id=action_id))
             if not g.get("attempt_id"):
-                violations.append(f"grant-empty-attempt-id:{action_id}")
+                violations.append(_rec("grant-empty-attempt-id", "violation", action_id=action_id))
             recs = grant_evidence.get(action_id, [])
             gw = [r for r in recs if r.get("producer") == "gateway" and not r.get("repaired")]
             if not gw:
                 if recs:
-                    gaps.append(f"approval-evidence-repaired-only:{action_id}")
+                    gaps.append(_rec("approval-evidence-repaired-only", "gap", action_id=action_id))
                 else:
-                    gaps.append(f"grant-without-approval-evidence:{action_id}")
+                    gaps.append(_rec("grant-without-approval-evidence", "gap", action_id=action_id))
                 continue
-            mismatch = False
-            for r in gw:
-                if r.get("attempt_id") != g.get("attempt_id") or \
-                   r.get("action_hash") != g.get("action_hash"):
-                    mismatch = True
+            mismatch = any(r.get("attempt_id") != g.get("attempt_id")
+                           or r.get("action_hash") != g.get("action_hash") for r in gw)
             if mismatch:
-                violations.append(f"grant-evidence-mismatch:{action_id}")
-            # the grant's OWN attempt must have a fresh-native command ingress for this action
+                violations.append(_rec("grant-evidence-mismatch", "violation", action_id=action_id))
             ing = cmd_ingress.get(g.get("attempt_id"))
             if not ing or ing.get("action_id") != action_id or ing.get("fresh_native") is not True:
-                gaps.append(f"grant-without-ingress:{action_id}")
+                gaps.append(_rec("grant-without-ingress", "gap", action_id=action_id))
             if gd:
                 sd = {r.get("deployment_id") for r in recs if r.get("deployment_id")}
                 if sd and gd not in sd:
-                    violations.append(f"grant-deployment-id-mismatch:{action_id}")
+                    violations.append(_rec("grant-deployment-id-mismatch", "violation",
+                                           action_id=action_id))
     return {"violations": violations, "gaps": gaps}
 
 
@@ -347,7 +363,7 @@ def main() -> int:
             res["gate"]["shippable"] = False
             res["gate"]["deterministic"] = False
             res["gate"]["reasons"] = res["gate"].get("reasons", []) + \
-                [f"evidence:{v}" for v in vs["violations"]]
+                [f"evidence:{format_record(v)}" for v in vs["violations"]]
     txt = json.dumps(res, indent=2, ensure_ascii=False)
     if a.out:
         Path(a.out).write_text(txt)

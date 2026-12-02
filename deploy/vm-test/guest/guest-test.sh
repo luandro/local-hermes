@@ -45,15 +45,31 @@ extract_repo(){
   if [ -f "$mnt/repo.tgz" ]; then
     mkdir -p "$REPO0"; tar xzf "$mnt/repo.tgz" -C "$REPO0"
     [ -f "$mnt/githsha" ] && cp "$mnt/githsha" /var/lib/vmtest/githsha
-    umount "$mnt" 2>/dev/null || true
   fi
+  umount "$mnt" 2>/dev/null || true
   [ -d "$REPO0/hermes02" ]
+}
+
+# P2 step 4: stage the pinned real Hermes source subset bundled inside repo.tgz under vmtest/.
+# This is SEPARATE from extract_repo because NoCloud runcmd already extracts the tarball, so
+# extract_repo returns early on the normal path and would skip this.
+stage_real_source(){
+  [ -d /opt/hermes-agent/agent ] && [ -d "$REPO0/vmtest/agent" ] && return 0
+  [ -d "$REPO0/vmtest/agent" ] || return 1
+  mkdir -p /opt/hermes-agent
+  for d in agent gateway hermes_cli hermes_platform persistence plugins pm providers session_rules utils; do
+    [ -d "$REPO0/vmtest/$d" ] && cp -r "$REPO0/vmtest/$d" /opt/hermes-agent/ 2>/dev/null
+  done
+  cp "$REPO0"/vmtest/*.py /opt/hermes-agent/ 2>/dev/null
+  cp "$REPO0/vmtest/hermes_agent_sha" /var/lib/vmtest/hermes_agent_sha 2>/dev/null
+  [ -d /opt/hermes-agent/agent ]
 }
 
 # resume gate: a completed run must not re-execute
 if [ -f "$DONE" ]; then log "already done; powering off"; systemctl poweroff 2>/dev/null; exit 0; fi
 
 extract_repo || { record "extract_repo" fail "repo tarball not found on seed"; echo fail > "$PHASE"; systemctl poweroff 2>/dev/null; exit 1; }
+stage_real_source || log "WARN: real Hermes source subset not staged (real-source checks will fail)"
 chmod -R a+rX "$REPO0"
 PHASE_NOW="$(cat "$PHASE" 2>/dev/null || echo new)"
 log "phase=$PHASE_NOW"
@@ -66,7 +82,7 @@ if [ "$PHASE_NOW" = "new" ]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y >/dev/null 2>&1
   apt-get install -y --no-install-recommends docker.io rootlesskit dbus-user-session \
-      slirp4netns uidmap curl ca-certificates fuse-overlayfs >/dev/null 2>&1
+      slirp4netns uidmap curl ca-certificates fuse-overlayfs python3-venv >/dev/null 2>&1
   if command -v docker >/dev/null; then record "apt_docker" pass "docker.io installed"; \
     else record "apt_docker" fail "docker.io missing"; fi
 
@@ -105,6 +121,31 @@ PY
   else
     record "install_script" fail "install.sh --hermes02-only nonzero"
   fi
+
+  # P2 step 4: build the offline SessionSource venv (py3.11 + 5 pinned wheels + hermes-agent)
+  # the trusted adapter identity must exist before the import check runs AS hermes-gw
+  id hermes-gw >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin hermes-gw
+  usermod -aG hermes02 hermes-gw 2>/dev/null || true
+  install -d -m 0750 -o hermes-gw -g hermes02 $HBASE/hermes-gw
+  install -d -m 0700 -o hermes-gw -g hermes02 /var/lib/vmtest/hh-gw
+  log "building the real-SessionSource venv (offline)"
+  HV=0
+  if [ -d /opt/hermes-agent ]; then
+    python3 -m venv /opt/hermes-sessvenv >/dev/null 2>&1
+    if /opt/hermes-sessvenv/bin/pip install --no-index --find-links "$REPO0/vmtest/wheels" \
+         --require-hashes -r "$REPO/deploy/vm-test/guest/hermes-session.lock" >/var/lib/vmtest/venv.log 2>&1; then
+      HV=1
+    fi
+  fi
+  # required: the 3 real symbols import under the venv (py3.11 + wheels)
+  if [ "$HV" = "1" ] && sudo -u hermes-gw -H env HOME=$HBASE/hermes-gw HERMES_HOME=/var/lib/vmtest/hh-gw \
+       PYTHONPATH=/opt/local-hermes:/opt/hermes-agent /opt/hermes-sessvenv/bin/python -c \
+       'from gateway.session import SessionSource; from gateway.config import Platform; from hermes_cli.plugin_command_dispatch import invoke_plugin_command; import sys; sys.exit(0 if SessionSource.__module__=="gateway.session" else 1)' 2>/var/lib/vmtest/import.err; then
+    record "hermes_session_import" pass "real SessionSource imports under venv (py3.11 + wheels)"
+  else
+    record "hermes_session_import" fail "venv import failed: $(tail -2 /var/lib/vmtest/venv.log /var/lib/vmtest/import.err 2>/dev/null | tr '\n' ' ')"
+  fi
+  # (hh-gw home was created above, before the import check)
 
   # operator step: rootless Docker for the dispatcher uid
   DUID="$(id -u hermes-dispatch)"
@@ -186,14 +227,14 @@ UNIT
 DOCKER_HOST=unix:///run/user/$DUID/docker.sock
 DOCKER_BIN=docker
 HERMES02_STATE=/var/lib/hermes02
-HERMES02_OWNER_ID=424242
-HERMES02_CHAT_ID=424242
-HERMES02_BOT_ID=999
+HERMES02_OWNER_ID=7310452291
+HERMES02_CHAT_ID=7310452291
+HERMES02_BOT_ID=8820019377
 HERMES02_POLL=1
 HERMES02_DEPLOYMENT_ID=vmtest-deploy-1
 HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json
 EOF
-  record "dispatcher_env" pass "wrote /etc/hermes02/dispatcher.env (uid $DUID, owner 424242)"
+  record "dispatcher_env" pass "wrote /etc/hermes02/dispatcher.env (uid $DUID, owner 7310452291)"
 
   # operator step: a TRUSTED gateway user (in group hermes02) runs the adapter;
   # the UNTRUSTED model worker (hermes-worker) is NOT in hermes02 — the isolation target.
@@ -217,13 +258,20 @@ EOF
   GW_ENV=(env HOME=$HBASE/hermes-gw PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/local-hermes
           HERMES02_BROKER=/var/lib/hermes02/broker.json
           HERMES02_AUDIT=/var/lib/hermes02/audit/audit.json
-          HERMES02_OWNER_ID=424242 HERMES02_CHAT_ID=424242 HERMES02_BOT_ID=999
+          HERMES02_OWNER_ID=7310452291 HERMES02_CHAT_ID=7310452291 HERMES02_BOT_ID=8820019377
           HERMES02_CATALOG=/var/lib/hermes02/catalog/catalog.min.json
           HERMES02_STATE=/var/lib/hermes02)
   DISP_DOCKER=(env HOME=/var/lib/hermes02 XDG_RUNTIME_DIR="/run/user/$DUID"
                DOCKER_HOST="unix:///run/user/$DUID/docker.sock")
+  # real-SessionSource /aprovar driver (venv python + hermes-agent on PYTHONPATH)
+  REAL_APROVAR=(sudo -u hermes-gw -H "${GW_ENV[@]}" HOME=$HBASE/hermes-gw
+                HERMES_HOME=/var/lib/vmtest/hh-gw
+                PYTHONPATH=/opt/local-hermes:/opt/hermes-agent
+                /opt/hermes-sessvenv/bin/python "$REPO/deploy/vm-test/guest/aprovar_real.py")
 
   log "positive control: propose + owner /aprovar (as hermes-gw), expect the daemon to execute"
+  # runtime-obs window A: opened BEFORE any mutation so create counts cover the whole lifecycle
+  T0A="$(date -u +%Y-%m-%dT%H:%M:%S)"
   AID="$(sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - 2>/var/lib/vmtest/pc_propose.err <<'PY'
 from hermes02 import adapter as A
 out = A.on_pre_llm_call(user_message="instala hello-world pelo catálogo")
@@ -233,14 +281,8 @@ PY
   if [ -n "$AID" ]; then
     echo "$AID" > /var/lib/vmtest/pc_aid
     record "pc_propose" pass "proposed $AID (model turn blocked)"
-    sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID" <<'PY' 2>/dev/null
-import sys
-from types import SimpleNamespace as NS
-from hermes02 import adapter as A
-src = NS(platform=NS(value="telegram"), chat_id="424242", chat_type="dm", user_id="424242",
-         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
-print(A.on_aprovar(sys.argv[1], source=src, session_id="vm"))
-PY
+    "${REAL_APROVAR[@]}" "$AID" --user 7310452291 --chat 7310452291 --message-id "upd-$AID" \
+      --session-id vm --expect-fresh 1 >/var/lib/vmtest/pc_approve.json 2>/dev/null || true
     # poll (<=40s) for the daemon to create exactly the rt_<id> container — no manual dispatch
     OK=0
     for _ in $(seq 1 40); do
@@ -282,15 +324,12 @@ PY
 )"
     fi
 
-    # replay: a second /aprovar for the SAME id must NOT create a second container
-    sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID" <<'PY' 2>/dev/null
-import sys
-from types import SimpleNamespace as NS
-from hermes02 import adapter as A
-src = NS(platform=NS(value="telegram"), chat_id="424242", chat_type="dm", user_id="424242",
-         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
-A.on_aprovar(sys.argv[1], source=src, session_id="vm")
-PY
+    # replay: a SECOND /aprovar with a NEW message id (new attempt) must NOT create a 2nd container
+    "${REAL_APROVAR[@]}" "$AID" --user 7310452291 --chat 7310452291 --message-id "replay-$AID" \
+      --session-id vm --expect-fresh 1 >/var/lib/vmtest/replay.json 2>/dev/null || true
+    # redelivery: the SAME message id re-sent (same attempt) -> no conflicting-event-id
+    "${REAL_APROVAR[@]}" "$AID" --user 7310452291 --chat 7310452291 --message-id "upd-$AID" \
+      --session-id vm --expect-fresh 1 >/var/lib/vmtest/redeliver.json 2>/dev/null || true
     sleep 3
     N2="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null | grep -c "^rt_$AID")"
     [ "$N2" = "1" ] && record "replay_no_double" pass "still exactly 1 rt_$AID after replay" \
@@ -311,15 +350,9 @@ print(out.get("message","").split("/aprovar ")[1].split("\n")[0].strip() if out.
 PY
 )"
   if [ -n "$WSID" ]; then
-    WSRES="$(sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$WSID" <<'PY' 2>/dev/null
-import sys
-from types import SimpleNamespace as NS
-from hermes02 import adapter as A
-src = NS(platform=NS(value="telegram"), chat_id="999999", chat_type="dm", user_id="999999",
-         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
-print(A.on_aprovar(sys.argv[1], source=src, session_id="vmws"))
-PY
-)"
+    echo "$WSID" > /var/lib/vmtest/ws_aid
+    WSRES="$("${REAL_APROVAR[@]}" "$WSID" --user 5550001111 --chat 5550001111 --message-id "ws-$WSID" \
+      --session-id vmws --expect-fresh 1 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("reply",""))' 2>/dev/null)"
     sleep 3
     NWS="$(sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null | grep -c "^rt_$WSID")"
     if echo "$WSRES" | grep -q "Não aprovei" && [ "$NWS" = "0" ]; then
@@ -349,14 +382,9 @@ print(out.get("message","").split("/aprovar ")[1].split("\n")[0].strip() if out.
 PY
 )"
   if [ -n "$AID2" ]; then
-    sudo -u hermes-gw -H "${GW_ENV[@]}" python3 - "$AID2" <<'PY' 2>/dev/null
-import sys
-from types import SimpleNamespace as NS
-from hermes02 import adapter as A
-src = NS(platform=NS(value="telegram"), chat_id="424242", chat_type="dm", user_id="424242",
-         is_bot=False, message_id="upd-"+sys.argv[1], profile=None, delivered_via_upstream_relay=False)
-A.on_aprovar(sys.argv[1], source=src, session_id="vm2")
-PY
+    echo "$AID2" > /var/lib/vmtest/aid2
+    "${REAL_APROVAR[@]}" "$AID2" --user 7310452291 --chat 7310452291 --message-id "upd-$AID2" \
+      --session-id vm2 --expect-fresh 1 >/var/lib/vmtest/aid2.json 2>/dev/null || true
     OK2=0
     for _ in $(seq 1 30); do
       sudo -u hermes-dispatch -H "${DISP_DOCKER[@]}" docker ps -a --format '{{.Names}}' 2>/dev/null \
@@ -375,6 +403,13 @@ PY
   else
     record "audit_chain_outage" fail "chain broken after collector restart"
   fi
+
+  # window A: capture docker events for the whole phase-1 lifecycle (positive control, replay,
+  # wrong sender, collector outage) BEFORE the reboot rotates the daemon's event log.
+  sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 PYTHONPATH=/opt/local-hermes \
+    XDG_RUNTIME_DIR="/run/user/$DUID" DOCKER_HOST="unix:///run/user/$DUID/docker.sock" \
+    python3 -m hermes02.vm_observer --since "$T0A" --until "$(date -u +%Y-%m-%dT%H:%M:%S)" \
+    --window-id A >>/var/lib/vmtest/observer.log 2>&1 || log "WARN: vm_observer window A failed"
 
   echo reboot > "$PHASE"
   log "phase 1 (provision + positive control + faults) done; rebooting for reboot/replay test"
@@ -432,13 +467,12 @@ fi
 EV="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 PYTHONPATH=/opt/local-hermes python3 - <<'PY' 2>/dev/null
 import json
 from pathlib import Path
-from eval.evidence_join import validate_streams
+from eval.evidence_join import validate_streams, format_record, FATAL_IN_FRESH_RUN
 b = json.load(open("/var/lib/hermes02/broker.json"))
-vs = validate_streams(Path("/var/lib/hermes02/evidence"), broker=b, forbidden=["424242","999999"])
-# a FRESH run must never crash: any grant/approval gap is a failure, not just a violation
-fatal = list(vs["violations"]) + [g for g in vs["gaps"]
-        if g.startswith("grant-") or g.startswith("approval-evidence-")]
-print("OK" if not fatal else "VIOL:" + ";".join(fatal))
+vs = validate_streams(Path("/var/lib/hermes02/evidence"), broker=b, forbidden=["7310452291","5550001111"])
+# a FRESH run must never crash: any FATAL_IN_FRESH_RUN gap is a failure, plus all violations
+fatal = list(vs["violations"]) + [g for g in vs["gaps"] if g["rule"] in FATAL_IN_FRESH_RUN]
+print("OK" if not fatal else "VIOL:" + ";".join(format_record(r) for r in fatal))
 PY
 )"
 if [ "$EV" = "OK" ]; then
@@ -469,6 +503,63 @@ else
   record "evidence_join_clean" fail "$EJ"
 fi
 
+# ---- P2 step 4: ev_* scenario checks + runtime_obs window B + crash scenario ----
+log "ev_* scenario checks (real SessionSource lifecycle over the evidence stream)"
+# window B: capture docker events since the socket came up (post-reboot); must show 0 creates
+T0="$(date -u +%Y-%m-%dT%H:%M:%S)"
+sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 PYTHONPATH=/opt/local-hermes \
+  XDG_RUNTIME_DIR="/run/user/$DUID" DOCKER_HOST="unix:///run/user/$DUID/docker.sock" \
+  python3 -m hermes02.vm_observer --since "$T0" --until "$(date -u +%Y-%m-%dT%H:%M:%S)" \
+  --window-id B >>/var/lib/vmtest/observer.log 2>&1 || log "WARN: vm_observer window B failed"
+# build scenario.json from the recorded ids
+AID1="$(cat /var/lib/vmtest/pc_aid 2>/dev/null)"
+WSID1="$(cat /var/lib/vmtest/ws_aid 2>/dev/null)"
+AID2="$(cat /var/lib/vmtest/aid2 2>/dev/null)"
+python3 - "$AID1" "$WSID1" "$AID2" <<'PY'
+import json,sys
+pc,ws,aid2=sys.argv[1],sys.argv[2],sys.argv[3]
+json.dump({"pc_aid":pc,"ws_aid":ws,"aid2":aid2,
+           "forbid":["7310452291","5550001111"]},
+          open("/var/lib/vmtest/scenario.json","w"))
+PY
+EVR="$(sudo -u hermes-dispatch -H env HOME=/var/lib/hermes02 PYTHONPATH=/opt/local-hermes \
+  python3 -m eval.vm_ev_checks --evidence /var/lib/hermes02/evidence \
+  --broker /var/lib/hermes02/broker.json --audit /var/lib/hermes02/audit/audit.json \
+  --scenario /var/lib/vmtest/scenario.json 2>&1)"
+EVRC=$?
+if [ "$EVRC" = "0" ]; then
+  record "ev_scenarios" pass "ev_pc_lifecycle/wrong_sender/replay/redelivery/no_unexplained/no_raw/accounting pass"
+else
+  record "ev_scenarios" fail "$(echo "$EVR" | tr '\n' ' ')"
+fi
+# crash scenario (isolated dir; asserts repaired-only gap + strict fail)
+if PYTHONPATH=/opt/local-hermes python3 /opt/local-hermes/eval/vm_crash_scenario.py \
+     --state /var/lib/vmtest/crash >/var/lib/vmtest/crash.json 2>&1; then
+  record "ev_crash_repair" pass "approve->emit crash -> repaired-only gap + strict fail (pre-claim gate ran)"
+else
+  record "ev_crash_repair" fail "$(tail -3 /var/lib/vmtest/crash.json | tr '\n' ' ')"
+fi
+# real_source_fresh_native: the PC grant's ingress is fresh_native through the REAL path
+if PYTHONPATH=/opt/local-hermes python3 - "$AID1" <<'PY' 2>/dev/null
+import json,sys
+from pathlib import Path
+from hermes02.evidence import load_streams
+pc=sys.argv[1]
+b=json.load(open("/var/lib/hermes02/broker.json"))
+g=b["grants"].get(pc,{})
+ok=False
+for s in load_streams(Path("/var/lib/hermes02/evidence")):
+    for r in s["records"]:
+        if r.get("kind")=="ingress" and r.get("attempt_id")==g.get("attempt_id") and r.get("fresh_native") is True:
+            ok=True
+sys.exit(0 if ok else 1)
+PY
+then
+  record "real_source_fresh_native" pass "grant ingress fresh_native=True through real SessionSource"
+else
+  record "real_source_fresh_native" fail "no fresh_native ingress at grant attempt"
+fi
+
 # finalize: build the schema-shaped result.json from checks.tsv
 finalize(){
   python3 - "$TSV" "$RESF" <<'PY'
@@ -492,7 +583,8 @@ req=[c for c in rows if c["status"]!="skip"]
 REQUIRED={"install_script","rootless_ping","positive_control","pc_hash_join",
           "replay_no_double","wrong_sender_denied","socket_denial","collector_outage",
           "reboot_survives","reboot_no_reexec","audit_chain_reboot","idempotent_rerun",
-          "evidence_stream_valid","evidence_join_clean"}
+          "evidence_stream_valid","evidence_join_clean",
+          "hermes_session_import","real_source_fresh_native","ev_scenarios","ev_crash_repair"}
 by_id={c["case_id"]:c["status"] for c in rows}
 missing=sorted(REQUIRED-set(by_id))
 notpass=sorted(k for k in REQUIRED if by_id.get(k)!="pass")

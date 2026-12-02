@@ -58,9 +58,33 @@ sed "s/PLACEHOLDER/$(date +%s)-$$/" "$DIR/guest/meta-data" > "$SEEDDIR/meta-data
 # Stamp the source revision so the guest result records an exact git_sha (not "unknown").
 GSHA="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
 printf '%s\n' "$GSHA" > "$SEEDDIR/githsha"
-tar czf "$SEEDDIR/repo.tgz" -C "$REPO" \
+# P2 step 4: real Hermes SessionSource payload bundled INSIDE repo.tgz (CD reads are flaky in
+# the guest). A pinned source subset + 5 hash-pinned cp311 wheels, ~12MB total.
+HERMES_AGENT_SRC="${HERMES_AGENT_SRC:-$HOME/.hermes/hermes-agent}"
+HERMES_AGENT_SHA="${HERMES_AGENT_SHA:-02f83f432d6f473202b2d3d2db0368d3cee2b46c}"
+STAGE="$(mktemp -d)"; mkdir -p "$STAGE/vmtest/wheels"
+if [ -d "$HERMES_AGENT_SRC/.git" ] && git -C "$HERMES_AGENT_SRC" cat-file -e "$HERMES_AGENT_SHA^{commit}" 2>/dev/null; then
+  ROOT_PY="$(git -C "$HERMES_AGENT_SRC" ls-tree --name-only "$HERMES_AGENT_SHA" | grep '\.py$')"
+  git -C "$HERMES_AGENT_SRC" archive --format=tar.gz "$HERMES_AGENT_SHA" \
+    -- agent gateway hermes_cli hermes_platform persistence plugins/model-providers pm providers \
+       session_rules utils $ROOT_PY 2>/dev/null | tar xz -C "$STAGE/vmtest" || \
+    log "WARN: hermes-agent subset archive failed; VM real-source checks will fail"
+  printf '%s\n' "$HERMES_AGENT_SHA" > "$STAGE/vmtest/hermes_agent_sha"
+  python3 -m pip download --only-binary=:all: --implementation cp --python-version 3.11 \
+    --abi cp311 --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64 --no-deps \
+    --require-hashes -r "$DIR/guest/hermes-session.lock" -d "$STAGE/vmtest/wheels" >/dev/null 2>&1 || \
+    log "WARN: wheel download failed; VM real-source checks will fail"
+else
+  log "WARN: hermes-agent source not found (sha $HERMES_AGENT_SHA); VM real-source checks will fail"
+fi
+tar cf "$SEEDDIR/repo.tar" -C "$REPO" \
   install.sh setup.sh serve.sh hermes02 deploy eval plugins 2>/dev/null || \
-  tar czf "$SEEDDIR/repo.tgz" -C "$REPO" install.sh setup.sh serve.sh hermes02 deploy
+  tar cf "$SEEDDIR/repo.tar" -C "$REPO" install.sh setup.sh serve.sh hermes02 deploy
+# append the vmtest payload into the SAME archive, then compress once
+tar rf "$SEEDDIR/repo.tar" -C "$STAGE" vmtest 2>/dev/null
+gzip -f "$SEEDDIR/repo.tar"   # -> repo.tar.gz
+mv "$SEEDDIR/repo.tar.gz" "$SEEDDIR/repo.tgz"
+rm -rf "$STAGE"
 # genisoimage isn't installed on the host; build the ISO in a throwaway Debian container.
 docker run --rm -v "$SEEDDIR:/seed" debian:bookworm-slim sh -c '
   apt-get update -qq && apt-get install -y -qq genisoimage >/dev/null 2>&1 &&

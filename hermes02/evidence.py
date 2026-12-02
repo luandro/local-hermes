@@ -73,7 +73,8 @@ def _load_key() -> bytes:
 
 
 def _event_key(kind: str, *, action_id: Optional[str], attempt_id: Optional[str],
-               status: Optional[str], decision: Optional[str], reason: Optional[str]) -> str:
+               status: Optional[str], decision: Optional[str], reason: Optional[str],
+               window_id: Optional[str] = None, container_id: Optional[str] = None) -> str:
     """Deterministic, semantic key per event so a repair re-emits the SAME event_id."""
     if kind == "proposal":
         return action_id or ""
@@ -87,6 +88,10 @@ def _event_key(kind: str, *, action_id: Optional[str], attempt_id: Optional[str]
         return f"{action_id}|{decision}"
     if kind in ("ingress", "route_decision"):
         return attempt_id or ""
+    if kind == "runtime_obs":
+        # keyed by window+container so a second window for the same container (post-reboot)
+        # is a DISTINCT event, not a conflicting-event-id (opus step-4 Q4.2).
+        return f"{window_id or ''}|{container_id or ''}"
     return f"{kind}|{action_id or ''}|{attempt_id or ''}"
 
 
@@ -214,7 +219,9 @@ class EvidenceWriter:
                           else _event_key(kind, action_id=action_id, attempt_id=attempt_id,
                                           status=fields.get("status"),
                                           decision=fields.get("decision"),
-                                          reason=fields.get("reason")),
+                                          reason=fields.get("reason"),
+                                          window_id=fields.get("window_id"),
+                                          container_id=fields.get("container_id")),
                           parent_attempt_id=parent_attempt_id, action_id=action_id,
                           action_hash=action_hash, **fields)
 

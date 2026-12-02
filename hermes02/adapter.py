@@ -280,7 +280,7 @@ def on_aprovar(raw_args: str, **kwargs: Any) -> str:
         pass
     _registrar().append(AuditEvent(f"{action_id}:approval", action_id, grant["action_hash"],
                                    "approval", {"owner_ref": w.ref("owner", prov.owner_id),
-                                                "update_ref": prov.update_ref}))
+                                                "update_ref": w.ref("update", prov.update_ref)}))
     return f"Aprovado: {action_id}. O despachante pode executar agora."
 
 

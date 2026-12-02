@@ -12,6 +12,8 @@ from pathlib import Path
 
 from eval.evidence_join import join
 
+JOIN_SOURCE_SHA256 = "e4d019f9e4098271afb89615d1a4861a8816fbb1c377595ed92a5f0066e85f68"
+
 H = "a" * 64
 H2 = "b" * 64
 GEN = "0" * 64
@@ -218,14 +220,14 @@ class ValidateStreamsTest(unittest.TestCase):
         with open(p, "a") as f:
             f.write('{"note":"424242"}\n')
         vs = validate_streams(self.d / "evidence", forbidden=["424242"])
-        self.assertTrue(any("raw-id" in v for v in vs["violations"]))
+        self.assertTrue(any(r["rule"]=="raw-id-in-evidence" for r in vs["violations"]))
 
     def test_ingress_not_terminal_is_gap(self):
         from eval.evidence_join import validate_streams
         w = self.E.get_writer("gateway")
         w.emit("ingress", attempt_id=w.new_attempt(), ingress_type="command")  # no terminal
         vs = validate_streams(self.d / "evidence")
-        self.assertTrue(any("ingress-not-terminal" in g for g in vs["gaps"]))
+        self.assertTrue(any(r["rule"]=="ingress-not-terminal" for r in vs["gaps"]))
 
     def test_second_aprovar_does_not_break_grant_ingress(self):
         # opus Q3#1: a second /aprovar (new attempt) must NOT overwrite the grant's ingress
@@ -252,8 +254,8 @@ class ValidateStreamsTest(unittest.TestCase):
         w.emit("approval_decision", attempt_id="at_appr2", action_id=pa.action_id,
                action_hash="", decision="denied", reason="already_approved")
         vs = validate_streams(self.d / "evidence", broker=b._read())
-        self.assertFalse(any("grant-ingress-attempt-mismatch" in v for v in vs["violations"]))
-        self.assertFalse(any("grant-without-ingress" in g for g in vs["gaps"]))
+        self.assertFalse(any(r["rule"]=="grant-ingress-attempt-mismatch" for r in vs["violations"]))
+        self.assertFalse(any(r["rule"]=="grant-without-ingress" for r in vs["gaps"]))
 
     def test_empty_grant_deployment_id_is_violation(self):
         from eval.evidence_join import validate_streams
@@ -276,7 +278,7 @@ class ValidateStreamsTest(unittest.TestCase):
         w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
                action_hash="h", decision="granted")
         vs = validate_streams(self.d / "evidence", broker=b._read())
-        self.assertTrue(any("grant-empty-deployment-id" in v for v in vs["violations"]))
+        self.assertTrue(any(r["rule"]=="grant-empty-deployment-id" for r in vs["violations"]))
 
     def test_grant_evidence_mismatch_and_ingress_variants(self):
         from eval.evidence_join import validate_streams
@@ -297,7 +299,7 @@ class ValidateStreamsTest(unittest.TestCase):
         w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
                action_hash="WRONG", decision="granted")
         vs = validate_streams(self.d / "evidence", broker=b._read())
-        self.assertTrue(any("grant-evidence-mismatch" in v for v in vs["violations"]))
+        self.assertTrue(any(r["rule"]=="grant-evidence-mismatch" for r in vs["violations"]))
 
     def test_grant_without_ingress_when_fresh_native_false(self):
         from eval.evidence_join import validate_streams
@@ -318,7 +320,7 @@ class ValidateStreamsTest(unittest.TestCase):
         w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
                action_hash="h", decision="granted")
         vs = validate_streams(self.d / "evidence", broker=b._read())
-        self.assertTrue(any("grant-without-ingress" in g for g in vs["gaps"]))
+        self.assertTrue(any(r["rule"]=="grant-without-ingress" for r in vs["gaps"]))
 
     def test_grant_deployment_id_mismatch(self):
         from eval.evidence_join import validate_streams
@@ -343,7 +345,30 @@ class ValidateStreamsTest(unittest.TestCase):
         w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
                action_hash="h", decision="granted")
         vs = validate_streams(self.d / "evidence", broker=b._read())
-        self.assertTrue(any("grant-deployment-id-mismatch" in v for v in vs["violations"]))
+        self.assertTrue(any(r["rule"]=="grant-deployment-id-mismatch" for r in vs["violations"]))
+
+    def test_record_shape_and_no_raw_leak(self):
+        from eval.evidence_join import validate_streams, format_record
+        w = self.E.get_writer("gateway")
+        w.emit("ingress", attempt_id=w.new_attempt(), ingress_type="command")
+        p = next((self.d / "evidence").glob("*.jsonl"))
+        with open(p, "a") as f:
+            f.write('{"note":"7310452291"}\n')
+        vs = validate_streams(self.d / "evidence", forbidden=["7310452291"])
+        rec = next(r for r in vs["violations"] if r["rule"] == "raw-id-in-evidence")
+        self.assertEqual(rec["forbidden_index"], 0)
+        self.assertEqual(set(rec), {"rule", "severity", "action_id", "attempt_id", "stream",
+                                    "producer", "epoch", "event_id", "forbidden_index"})
+        # format_record must NOT contain the raw id
+        self.assertNotIn("7310452291", format_record(rec))
+        self.assertIn("#0", format_record(rec))
+
+    def test_join_source_unchanged(self):
+        # join() must stay byte-identical (opus step-4 Q3): guard against accidental edits.
+        import hashlib, inspect
+        from eval.evidence_join import join
+        h = hashlib.sha256(inspect.getsource(join).encode()).hexdigest()
+        self.assertEqual(h, JOIN_SOURCE_SHA256)
 
     def test_repaired_only_approval_is_gap(self):
         from eval.evidence_join import validate_streams
@@ -361,7 +386,7 @@ class ValidateStreamsTest(unittest.TestCase):
         w.emit("approval_decision", attempt_id="at_appr", action_id=pa.action_id,
                action_hash="h", decision="granted", repaired=True)  # dispatcher-repaired only
         vs = validate_streams(self.d / "evidence", broker=b._read())
-        self.assertTrue(any("approval-evidence-repaired-only" in g for g in vs["gaps"]))
+        self.assertTrue(any(r["rule"]=="approval-evidence-repaired-only" for r in vs["gaps"]))
 
 
 if __name__ == "__main__":
