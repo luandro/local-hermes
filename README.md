@@ -70,6 +70,13 @@ winning lean config (CLI = `terminal` only, `plugins.enabled: []`): first-turn
 prompt **15,815 → 4,175 tokens (-74%)**, warm-cache eval disk 58→39 s, selfh
 41→35 s, both PASS. `setup.sh` applies it automatically.
 
+## Bilingual operations evals (PT-BR / EN)
+
+See [eval/OPS_EVALS.md](eval/OPS_EVALS.md) for 44 fixture-backed model/tool-use cases,
+8 native read-only agent prompts, scoring, safe commands and the VM acceptance plan.
+The legacy direct Docker/cleanup tests require explicit --legacy-mutation-eval;
+legacy catalog installs still require --install-eval. Run mutations only in a disposable VM.
+
 ## Roadmap / contributing
 See `LEARNINGS.md` → "PENDING improvements" for the next experiments (LoRA merge,
 native build, Q4_0 A/B, Vulkan, eval round-gating). PRs welcome — keep changes
