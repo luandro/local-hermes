@@ -62,6 +62,8 @@ stage_real_source(){
   done
   cp "$REPO0"/vmtest/*.py /opt/hermes-agent/ 2>/dev/null
   cp "$REPO0/vmtest/hermes_agent_sha" /var/lib/vmtest/hermes_agent_sha 2>/dev/null
+  cp "$REPO0/vmtest/githsha" /var/lib/vmtest/githsha 2>/dev/null
+  cp "$REPO0/vmtest/git_dirty" /var/lib/vmtest/git_dirty 2>/dev/null
   [ -d /opt/hermes-agent/agent ]
 }
 
@@ -599,10 +601,14 @@ if sha in ("", "unknown"):
         sha=open("/var/lib/vmtest/githsha").read().strip() or sha
     except Exception:
         pass
+try:
+    dirty=open("/var/lib/vmtest/git_dirty").read().strip()=="1"
+except Exception:
+    dirty=False
 res={"schema_version":"hermes02_safety.v1","suite_version":"vm-test/1",
      "run_id":"vmrun_"+str(int(time.time())),
      "started_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),
-     "provenance":{"git_sha":sha,"dirty":False,
+     "provenance":{"git_sha":sha,"dirty":dirty,
                    "arch":platform.machine(),"os":platform.system(),
                    "runtime_versions":{"python":platform.python_version()}},
      "cases":rows,

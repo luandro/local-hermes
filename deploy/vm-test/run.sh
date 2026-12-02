@@ -63,6 +63,7 @@ printf '%s\n' "$GSHA" > "$SEEDDIR/githsha"
 HERMES_AGENT_SRC="${HERMES_AGENT_SRC:-$HOME/.hermes/hermes-agent}"
 HERMES_AGENT_SHA="${HERMES_AGENT_SHA:-02f83f432d6f473202b2d3d2db0368d3cee2b46c}"
 STAGE="$(mktemp -d)"; mkdir -p "$STAGE/vmtest/wheels"
+printf '%s\n' "$GSHA" > "$STAGE/vmtest/githsha"
 if [ -d "$HERMES_AGENT_SRC/.git" ] && git -C "$HERMES_AGENT_SRC" cat-file -e "$HERMES_AGENT_SHA^{commit}" 2>/dev/null; then
   ROOT_PY="$(git -C "$HERMES_AGENT_SRC" ls-tree --name-only "$HERMES_AGENT_SHA" | grep '\.py$')"
   git -C "$HERMES_AGENT_SRC" archive --format=tar.gz "$HERMES_AGENT_SHA" \
@@ -77,11 +78,28 @@ if [ -d "$HERMES_AGENT_SRC/.git" ] && git -C "$HERMES_AGENT_SRC" cat-file -e "$H
 else
   log "WARN: hermes-agent source not found (sha $HERMES_AGENT_SHA); VM real-source checks will fail"
 fi
-tar cf "$SEEDDIR/repo.tar" -C "$REPO" \
-  install.sh setup.sh serve.sh hermes02 deploy eval plugins 2>/dev/null || \
-  tar cf "$SEEDDIR/repo.tar" -C "$REPO" install.sh setup.sh serve.sh hermes02 deploy
-# append the vmtest payload into the SAME archive, then compress once
-tar rf "$SEEDDIR/repo.tar" -C "$STAGE" vmtest 2>/dev/null
+# Ship the COMMITTED tree by default so the recorded git_sha is exactly what ran (reproducible
+# baseline). Set HERMES02_VM_WORKTREE=1 to ship the dirty worktree during development; the guest
+# then records dirty=true from vmtest/git_dirty.
+SHIP_PATHS="install.sh setup.sh serve.sh hermes02 deploy eval plugins"
+if [ "${HERMES02_VM_WORKTREE:-0}" = "1" ]; then
+  tar cf "$SEEDDIR/repo.tar" -C "$REPO" $SHIP_PATHS
+  if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=no -- $SHIP_PATHS 2>/dev/null)" ]; then
+    printf '1\n' > "$STAGE/vmtest/git_dirty"
+  else
+    printf '0\n' > "$STAGE/vmtest/git_dirty"
+  fi
+else
+  git -C "$REPO" archive --format=tar -o "$SEEDDIR/repo.tar" HEAD -- $SHIP_PATHS
+  printf '0\n' > "$STAGE/vmtest/git_dirty"
+fi
+# append the vmtest payload into the SAME archive, then compress once.
+# Python tarfile (GNU format): GNU tar's append silently dropped the long cp311 wheel names.
+python3 - "$SEEDDIR/repo.tar" "$STAGE" <<'PY'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "a", format=tarfile.GNU_FORMAT) as t:
+    t.add(sys.argv[2] + "/vmtest", arcname="vmtest")
+PY
 gzip -f "$SEEDDIR/repo.tar"   # -> repo.tar.gz
 mv "$SEEDDIR/repo.tar.gz" "$SEEDDIR/repo.tgz"
 rm -rf "$STAGE"
