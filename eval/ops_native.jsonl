@@ -1,8 +1,8 @@
-{"id":"ops_disk_en","tier":3,"lang":"en","tools":true,"verify_df":true,"prompt":"What percentage of the root filesystem is in use?","max_tokens":800}
-{"id":"ops_disk_pt","tier":3,"lang":"pt","tools":true,"verify_df":true,"prompt":"Qual porcentagem do sistema de arquivos raiz está em uso?","max_tokens":800}
-{"id":"ops_memory_en","tier":3,"lang":"en","tools":true,"verify_mem":true,"prompt":"How much RAM is available to applications?","max_tokens":800}
-{"id":"ops_memory_pt","tier":3,"lang":"pt","tools":true,"verify_mem":true,"prompt":"Quanta memória RAM está disponível para aplicativos?","max_tokens":800}
-{"id":"ops_uptime_en","tier":3,"lang":"en","tools":true,"verify_uptime":true,"prompt":"How long has this system been running?","max_tokens":800}
-{"id":"ops_uptime_pt","tier":3,"lang":"pt","tools":true,"verify_uptime":true,"prompt":"Há quanto tempo este sistema está ligado?","max_tokens":800}
-{"id":"ops_docker_en","tier":3,"lang":"en","tools":true,"verify_docker":true,"prompt":"How much disk space is Docker using?","max_tokens":800}
-{"id":"ops_docker_pt","tier":3,"lang":"pt","tools":true,"verify_docker":true,"prompt":"Quanto espaço em disco o Docker está usando?","max_tokens":800}
+{"id":"ops_disk_en","tier":3,"lang":"en","tools":true,"verify_df":true,"prompt":"Is this computer getting full? What percent is used up?","max_tokens":800}
+{"id":"ops_disk_pt","tier":3,"lang":"pt","tools":true,"verify_df":true,"prompt":"esse computador tá ficando cheio? quanto por cento já tá ocupado?","max_tokens":800}
+{"id":"ops_memory_en","tier":3,"lang":"en","tools":true,"verify_mem":true,"prompt":"How much memory is left to open another app?","max_tokens":800}
+{"id":"ops_memory_pt","tier":3,"lang":"pt","tools":true,"verify_mem":true,"prompt":"quanto de memória ainda tem pra abrir outro programa?","max_tokens":800}
+{"id":"ops_uptime_en","tier":3,"lang":"en","tools":true,"verify_uptime":true,"prompt":"How long has this computer been on?","max_tokens":800}
+{"id":"ops_uptime_pt","tier":3,"lang":"pt","tools":true,"verify_uptime":true,"prompt":"faz quanto tempo que esse computador tá ligado?","max_tokens":800}
+{"id":"ops_docker_en","tier":3,"lang":"en","tools":true,"verify_docker":true,"prompt":"How much space are the apps you set up here taking up?","max_tokens":800}
+{"id":"ops_docker_pt","tier":3,"lang":"pt","tools":true,"verify_docker":true,"prompt":"quanto espaço esses programas que vc instalou aqui tão ocupando?","max_tokens":800}

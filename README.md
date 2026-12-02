@@ -72,8 +72,8 @@ prompt **15,815 → 4,175 tokens (-74%)**, warm-cache eval disk 58→39 s, selfh
 
 ## Bilingual operations evals (PT-BR / EN)
 
-See [eval/OPS_EVALS.md](eval/OPS_EVALS.md) for 44 fixture-backed model/tool-use cases,
-8 native read-only agent prompts, scoring, safe commands and the VM acceptance plan.
+See [eval/OPS_EVALS.md](eval/OPS_EVALS.md) for 50 fixture-backed model/tool-use cases,
+8 native read-only agent prompts, automatic compact skill selection, scoring, safe commands and the VM acceptance plan.
 The legacy direct Docker/cleanup tests require explicit --legacy-mutation-eval;
 legacy catalog installs still require --install-eval. Run mutations only in a disposable VM.
 
