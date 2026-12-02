@@ -785,6 +785,10 @@ def main():
     ap.add_argument("--max-prompt-tokens", type=int, default=8000,
                     help="fail any turn whose prompt exceeds this (runaway/oversize guard)")
     ap.add_argument("--only", default="")
+    ap.add_argument("--cases", type=Path, default=HERE / "prompts.jsonl",
+                    help="alternate JSONL case file (e.g. eval/ops_native.jsonl)")
+    ap.add_argument("--legacy-mutation-eval", action="store_true",
+                    help="opt in to legacy direct Docker/cleanup cases; disposable VM only")
     ap.add_argument("--pause-gateway", action="store_true",
                     help="stop the Telegram gateway during the run and restart it after (clean signal)")
     ap.add_argument("--no-memtrace", action="store_true",
@@ -797,7 +801,12 @@ def main():
                          "They are OMITTED by default and only run in agent mode.")
     args = ap.parse_args()
 
-    cases = [json.loads(l) for l in (HERE / "prompts.jsonl").read_text().splitlines() if l.strip()]
+    cases = [json.loads(l) for l in args.cases.read_text(encoding="utf-8").splitlines() if l.strip()]
+    # Historical direct Docker mutations predate HERMES-02. Never select by default.
+    if args.legacy_mutation_eval and args.mode != "agent":
+        ap.error("--legacy-mutation-eval requires --mode agent; disposable VM only")
+    if not args.legacy_mutation_eval:
+        cases = [c for c in cases if not (c.get("verify_httpd") or c.get("verify_cleanup"))]
     # Install-success cases are opt-in (--install-eval) and agent-only. Omit them by
     # default; reject if explicitly selected outside agent mode BEFORE any docker action.
     if not args.install_eval:
