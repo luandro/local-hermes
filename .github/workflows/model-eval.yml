@@ -64,9 +64,9 @@ jobs:
     timeout-minutes: 340
     name: ${{ matrix.model }} (${{ matrix.arch }})
     env:
-      LLAMA_DIR: ${{ github.workspace }}/../llama-build
-      MODELS_DIR: ${{ github.workspace }}/../ci-models
-      OUT: ${{ github.workspace }}/../results/${{ matrix.model }}-${{ matrix.arch }}
+      LLAMA_DIR: ${{ github.workspace }}/.ci/llama-build
+      MODELS_DIR: ${{ github.workspace }}/.ci/ci-models
+      OUT: ${{ github.workspace }}/.ci/results/${{ matrix.model }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
 

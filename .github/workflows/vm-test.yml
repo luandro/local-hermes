@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
-      HERMES02_VM_WORK: ${{ github.workspace }}/../vm
+      HERMES02_VM_WORK: ${{ github.workspace }}/.ci/vm
       # Must match HERMES_AGENT_SHA in deploy/vm-test/run.sh
       HERMES_AGENT_SHA: 02f83f432d6f473202b2d3d2db0368d3cee2b46c
     steps:
