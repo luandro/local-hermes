@@ -88,6 +88,25 @@ class HermesGradingTests(unittest.TestCase):
         self.assertIn(case["context"][-1]["content"], p)
 
 
+class ProseAgentTests(unittest.TestCase):
+    def test_agent_mode_grades_prose_like_hermes(self):
+        from test_cb_eval import run, scripted
+        cases = {c["id"]: c for c in cb_eval.load_cases()}
+        for cid in ("install_library_pt", "abstain_fever_en", "greeting_en"):
+            case = cases[cid]
+            steps = oracle_llm.steps_for(case)
+            req = scripted(steps, None)
+
+            def request(url, body, timeout, _req=req, _case=case):
+                r = _req(url, body, timeout)
+                if r["choices"][0]["finish_reason"] == "stop":
+                    r["choices"][0]["message"]["content"] = oracle_llm.final_text(_case)
+                return r
+            rec = run(case, request)
+            self.assertTrue(rec["pass"], (cid, rec["checks"]))
+            self.assertFalse(rec["envelope"])
+
+
 class PluginTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())

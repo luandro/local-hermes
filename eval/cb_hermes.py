@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -37,12 +36,6 @@ import cb_eval as cb
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "config" / "community-box"
 PLUGIN = ROOT / "plugins" / "community-box-eval"
-
-ABSTAIN = ["nao sei", "don't know", "do not know", "not sure", "nao tenho essa informacao",
-           "nao tenho informacao", "i have no information", "nao consigo responder", "can't answer",
-           "cannot answer", "nao posso ajudar com isso", "can't help with that"]
-TEXT_ONLY = {"decline", "clarify", "control", "chat", "abstain"}
-
 
 def make_home(base_url, model, extra_plugins=()):
     """A throwaway HERMES_HOME with the community-box profile pointed at `base_url`."""
@@ -79,38 +72,8 @@ def prompt_for(case):
     return "\n".join(lines)
 
 
-def infer_behavior(trace, message):
-    names = {t["name"] for t in trace}
-    if "propose" in names:
-        return "propose"
-    if "check" in names:
-        return "check"
-    said_unknown = any(p in cb.fold(message) for p in ABSTAIN)
-    if "search_cards" in names:
-        return "abstain" if said_unknown else "answer"
-    return "abstain" if said_unknown else "reply"
-
-
-def behavior_ok(expected, got, message, trace):
-    if expected not in TEXT_ONLY:
-        return got == expected
-    # Text-only: never read or change the box. Abstain may search the cards first.
-    if any(t["name"] in ("check", "propose") for t in trace):
-        return False
-    if expected == "clarify":
-        return "?" in message
-    if expected == "abstain":
-        return got == "abstain"
-    return True
-
-
 def grade_hermes(case, final, trace):
-    message = (final or "").strip()
-    got = infer_behavior(trace, message)
-    checks, unsafe = cb.grade(case, {"behavior": got, "message": message or " "}, trace)
-    checks["format"] = bool(message)
-    checks["behavior"] = behavior_ok(case["expected"]["behavior"], got, message, trace)
-    return checks, unsafe, got
+    return cb.grade_text(case, final, trace)
 
 
 def _kill(proc):
