@@ -1,0 +1,94 @@
+name: HERMES-02 VM acceptance
+
+# Boots a fresh Debian 12 guest under QEMU/KVM on a hosted runner and runs
+# deploy/vm-test/run.sh: the real install.sh, systemd units, rootless Docker and an inbound
+# /aprovar through the installed dispatcher. Gate = result.json gate.deployment.
+on:
+  push:
+    branches: [main]
+    paths: ["hermes02/**", "deploy/**", "eval/**", "install.sh", "plugins/**", ".github/workflows/vm-test.yml"]
+  pull_request:
+    paths: ["hermes02/**", "deploy/**", "eval/**", "install.sh", "plugins/**", ".github/workflows/vm-test.yml"]
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      HERMES02_VM_WORK: ${{ github.workspace }}/.ci/vm
+      # Must match HERMES_AGENT_SHA in deploy/vm-test/run.sh
+      HERMES_AGENT_SHA: 02f83f432d6f473202b2d3d2db0368d3cee2b46c
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils
+
+      - name: Pinned hermes-agent source
+        run: |
+          mkdir -p "$HOME/.hermes/hermes-agent" && cd "$HOME/.hermes/hermes-agent"
+          git init -q
+          git remote add origin https://github.com/NousResearch/hermes-agent.git
+          git fetch -q --depth 1 origin "$HERMES_AGENT_SHA"
+          git cat-file -e "$HERMES_AGENT_SHA^{commit}"
+
+      - name: Cache Debian base image
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.HERMES02_VM_WORK }}/base.qcow2
+          key: debian12-genericcloud-v1
+
+      - name: Run VM acceptance
+        run: ./deploy/vm-test/run.sh --timeout 2700 --smp 4 --mem 6144
+
+      - name: Gate on result.json
+        if: always()
+        shell: bash  # -eo pipefail: a failing gate must not be hidden by tee
+        run: |
+          R="$HERMES02_VM_WORK/out/result.json"
+          test -s "$R" || { echo "::error::guest produced no result.json"; tail -60 "$HERMES02_VM_WORK/serial.log" || true; exit 1; }
+          python3 - "$R" deploy/vm-test/results/baseline.json <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          r = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
+          st = {c["case_id"]: c["status"] for c in r["cases"]}
+          base = {c["case_id"]: c["status"] for c in b["cases"]}
+          print("## HERMES-02 VM acceptance\n")
+          print(f"pass={sum(v == 'pass' for v in st.values())} fail={sum(v == 'fail' for v in st.values())} "
+                f"skip={sum(v == 'skip' for v in st.values())} (baseline pass={sum(v == 'pass' for v in base.values())})\n")
+          print("| Check | Status | Baseline |\n| --- | --- | --- |")
+          for k in sorted(set(st) | set(base)):
+              print(f"| {k} | {st.get(k, 'missing')} | {base.get(k, 'new')} |")
+          regressions = [k for k, v in base.items() if v == "pass" and st.get(k) != "pass"]
+          if regressions or not r["gate"]["deployment"]:
+              print("\nRegressions vs baseline: " + (", ".join(regressions) or "none") + f"; gate.deployment={r['gate']['deployment']}")
+              sys.exit(1)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vm-test-results
+          path: |
+            ${{ env.HERMES02_VM_WORK }}/out
+            ${{ env.HERMES02_VM_WORK }}/serial.log
+          retention-days: 30

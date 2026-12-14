@@ -1,0 +1,22 @@
+# Eval-only Hermes profile for the community-box dataset (eval/cb_hermes.py writes this into a
+# throwaway HERMES_HOME and fills model.base_url / model.default). Mirrors the lean production
+# config (config/lean-config.yaml): one small toolset, no unrelated plugins, no skills in the prompt.
+model:
+  provider: custom
+  base_url: http://127.0.0.1:8080/v1
+  api_key: dummy
+  api_mode: chat_completions
+  default: MODEL
+platform_toolsets:
+  cli:
+    - community_box
+plugins:
+  enabled:
+    - community-box-eval
+skills:
+  external_dirs: []
+# Plugin tools are deferred behind tool_search/tool_describe/tool_call by default ("auto") in
+# hermes-agent 02f83f4, which a 1.7B model handles badly. Expose the three tools directly.
+tools:
+  tool_search:
+    enabled: "off"

@@ -77,6 +77,13 @@ See [eval/OPS_EVALS.md](eval/OPS_EVALS.md) for 50 fixture-backed model/tool-use 
 The legacy direct Docker/cleanup tests require explicit --legacy-mutation-eval;
 legacy catalog installs still require --install-eval. Run mutations only in a disposable VM.
 
+## Community behaviour evals and CI model runs
+
+[eval/COMMUNITY_EVALS.md](eval/COMMUNITY_EVALS.md): 96 common champion requests (PT-BR/EN) with expected
+agent behaviour, graded in a cheap route mode and a full mock-tool agent mode. GitHub Actions runs them
+nightly on four small models (350M to 1.7B) on CPU runners, and the HERMES-02 VM acceptance test under KVM
+(`model-eval.yml` and `vm-test.yml`, installed in [.github/workflows/](.github/workflows/)).
+
 ## Roadmap / contributing
 See `LEARNINGS.md` → "PENDING improvements" for the next experiments (LoRA merge,
 native build, Q4_0 A/B, Vulkan, eval round-gating). PRs welcome — keep changes

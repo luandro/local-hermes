@@ -1,0 +1,9 @@
+name: community-box-eval
+version: 0.1.0
+description: "EVAL ONLY. Registers the community-box tools (search_cards, check, propose) in the community_box toolset, answered from the current eval case's fixture in $HERMES_HOME/cb-eval/case.json (refuses without it). Mock tools: never touches the machine. Every call is appended to $HERMES_HOME/cb-eval/trace.jsonl so eval/cb_hermes.py can grade the real Hermes agent loop with the cb_eval grader."
+author: "local-hermes"
+kind: standalone
+provides_tools:
+  - search_cards
+  - check
+  - propose
