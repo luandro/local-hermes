@@ -32,8 +32,13 @@ def main():
         dest = out / f["file"]
         url = f"https://huggingface.co/{f['repo']}/resolve/{f['rev']}/{f['file']}"
         done = dest.with_name(dest.name + ".complete")
-        if dest.exists() and not done.exists():
-            dest.unlink()  # a final file without its completion marker is never trusted
+        ident = f"{f['repo']}@{f['rev']}/{f['file']}"
+        if dest.exists() and (not done.exists() or done.read_text().strip() != ident):
+            # A final file is reused only if its completion marker names this exact repo, revision
+            # and file; otherwise (no marker, or an older pin) it is fetched again.
+            dest.unlink()
+            done.unlink(missing_ok=True)
+            dest.with_name(dest.name + ".part").unlink(missing_ok=True)
         if not dest.exists():
             # Download to .part and publish only after curl succeeds, so a cached or interrupted
             # partial file is resumed (-C -), never mistaken for a complete one.
@@ -42,7 +47,7 @@ def main():
             subprocess.run(["curl", "-fL", "--retry", "10", "--retry-delay", "5", "--retry-all-errors",
                             "-C", "-", "-o", str(part), url], check=True)
             part.rename(dest)
-            done.write_text(f["rev"] + "\n")
+            done.write_text(ident + "\n")
         prov.append({**f, "bytes": dest.stat().st_size, "sha256": sha256(dest)})
     (out / "provenance.json").write_text(json.dumps({"model": model_id, "files": prov}, indent=2))
     print(json.dumps(prov, indent=2))

@@ -110,6 +110,10 @@ def run_hermes(case, hermes, home, timeout, seed, extra_args=()):
     except subprocess.TimeoutExpired:
         _kill(proc)
         error = "timeout"
+    except BaseException:  # Ctrl-C: the child is in its own session, so reap its group too
+        _kill(proc)
+        case_file.unlink(missing_ok=True)
+        raise
     try:
         u = json.loads(usage_file.read_text())
         calls = int(u.get("api_calls") or 0)

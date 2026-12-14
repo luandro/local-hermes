@@ -15,7 +15,16 @@ if [ "$(git -C "$DEST" rev-parse HEAD 2>/dev/null || true)" != "$SHA" ]; then
 fi
 # --runtime-only: no test extras. Optional packages that fail to download (e.g. chromium) only warn.
 (cd "$DEST" && bash setup-hermes.sh --runtime-only) >&2
-BIN="$(ls -t "$HOME"/.hermes/installs/*/environments/*/venv/bin/hermes 2>/dev/null | head -1)"
+# The environment pm selected for THIS checkout: installs/<sha256(realpath DEST)[:16]>/facts.json
+# (pm/environments.py install_key). Never pick another checkout's install.
+BIN="$(python3 - "$DEST" <<'PY'
+import hashlib, json, os, sys
+from pathlib import Path
+key = hashlib.sha256(str(Path(sys.argv[1]).resolve()).encode()).hexdigest()[:16]
+facts = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "installs" / key / "facts.json"
+print(Path(json.loads(facts.read_text())["packages"]["venv"]["environment"]) / "bin" / "hermes")
+PY
+)" || { echo "no pm install recorded for $DEST" >&2; exit 1; }
 [ -x "$BIN" ] || { echo "hermes executable not found after setup" >&2; exit 1; }
 "$BIN" --version >&2 || true
 echo "$BIN"

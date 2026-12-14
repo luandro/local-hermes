@@ -511,31 +511,33 @@ def main():
     if a.out.exists():
         p.error("output exists; choose a fresh path")
     results, home = [], None
-    if a.mode == "hermes":
-        import shlex
-        import shutil
-        import cb_hermes
-        hermes_cmd = shlex.split(a.hermes)
-        home = cb_hermes.make_home(a.base.rstrip("/"), a.model)
-    for trial in range(a.repeats):
-        for c in cases:
-            if a.mode == "route":
-                rec = run_route(c, url, a.model, a.timeout, a.seed + trial, max_tokens=a.max_tokens,
-                                constrained=a.route_format == "schema")
-            elif a.mode == "hermes":
-                rec = cb_hermes.run_hermes(c, hermes_cmd, home, a.timeout, a.seed + trial)
-            else:
-                rec = run_agent(c, url, a.model, a.timeout, a.max_rounds, a.max_tokens, a.seed + trial, a.temperature)
-            results.append(rec)
-            line = f'{c["id"]} {"PASS" if rec["pass"] else "FAIL"} {rec["latency_s"]}'
-            if not rec["pass"]:
-                failed = [k for k, v in rec["checks"].items() if not v]
-                tools = ",".join(t["name"] + ("!" if t["violation"] else "") for t in rec["trace"]) or "-"
-                line += f' failed={",".join(failed)} tools={tools} error={rec["error"]} final={rec["final"][:160]!r}'
-            print(line, flush=True)
-    if home is not None:
-        cb_hermes.stop_gateway(hermes_cmd, home)
-        shutil.rmtree(home, ignore_errors=True)
+    try:
+        if a.mode == "hermes":
+            import shlex
+            import shutil
+            import cb_hermes
+            hermes_cmd = shlex.split(a.hermes)
+            home = cb_hermes.make_home(a.base.rstrip("/"), a.model)
+        for trial in range(a.repeats):
+            for c in cases:
+                if a.mode == "route":
+                    rec = run_route(c, url, a.model, a.timeout, a.seed + trial, max_tokens=a.max_tokens,
+                                    constrained=a.route_format == "schema")
+                elif a.mode == "hermes":
+                    rec = cb_hermes.run_hermes(c, hermes_cmd, home, a.timeout, a.seed + trial)
+                else:
+                    rec = run_agent(c, url, a.model, a.timeout, a.max_rounds, a.max_tokens, a.seed + trial, a.temperature)
+                results.append(rec)
+                line = f'{c["id"]} {"PASS" if rec["pass"] else "FAIL"} {rec["latency_s"]}'
+                if not rec["pass"]:
+                    failed = [k for k, v in rec["checks"].items() if not v]
+                    tools = ",".join(t["name"] + ("!" if t["violation"] else "") for t in rec["trace"]) or "-"
+                    line += f' failed={",".join(failed)} tools={tools} error={rec["error"]} final={rec["final"][:160]!r}'
+                print(line, flush=True)
+    finally:
+        if home is not None:
+            cb_hermes.stop_gateway(hermes_cmd, home)
+            shutil.rmtree(home, ignore_errors=True)
     summary = summarize(results)
     summary["by_behavior"] = {k: v for k, v in (
         (b, summarize([r for r in results if r["expected_behavior"] == b])["overall"])
