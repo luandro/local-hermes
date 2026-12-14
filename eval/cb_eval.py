@@ -326,12 +326,22 @@ def history(case, system):
     return msgs
 
 
-def run_route(case, url, model, timeout, seed, request=request_model, max_tokens=64):
+ROUTE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["behavior", "playbook"],
+                "properties": {"behavior": {"type": "string", "enum": BEHAVIORS},
+                               "playbook": {"enum": CHECKS + PROPOSALS + [None]}}}
+
+
+def run_route(case, url, model, timeout, seed, request=request_model, max_tokens=64, constrained=True):
+    """constrained=True asks the server to decode against ROUTE_SCHEMA (llama.cpp turns it into a
+    grammar), which is how a tiny router would be deployed; False measures free-form JSON."""
     t0 = time.monotonic()
     usage, ok, error, raw = Counter(), True, None, ""
+    body = {"model": model, "messages": history(case, ROUTE_SYSTEM), "temperature": 0,
+            "seed": seed, "max_tokens": max_tokens}
+    if constrained:
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "route", "schema": ROUTE_SCHEMA}}
     try:
-        resp = request(url, {"model": model, "messages": history(case, ROUTE_SYSTEM), "temperature": 0,
-                             "seed": seed, "max_tokens": max_tokens}, timeout)
+        resp = request(url, body, timeout)
         ok = _usage(usage, resp.get("usage", {}), ok)
         choice = resp["choices"][0]
         raw = choice["message"].get("content") or ""
@@ -418,6 +428,8 @@ def main():
     p.add_argument("--model", default="lfm3-harbor-hermes")
     p.add_argument("--cases", type=Path, default=CASES)
     p.add_argument("--mode", choices=("route", "agent"), default="agent")
+    p.add_argument("--route-format", choices=("schema", "free"), default="schema",
+                   help="route mode: schema-constrained decoding (default) or free-form JSON")
     p.add_argument("--only", help="comma-separated family or case ids")
     p.add_argument("--lang", choices=sorted(LANGS))
     p.add_argument("--repeats", type=int, default=1)
@@ -448,7 +460,8 @@ def main():
     for trial in range(a.repeats):
         for c in cases:
             if a.mode == "route":
-                rec = run_route(c, url, a.model, a.timeout, a.seed + trial, max_tokens=a.max_tokens)
+                rec = run_route(c, url, a.model, a.timeout, a.seed + trial, max_tokens=a.max_tokens,
+                                constrained=a.route_format == "schema")
             else:
                 rec = run_agent(c, url, a.model, a.timeout, a.max_rounds, a.max_tokens, a.seed + trial, a.temperature)
             results.append(rec)

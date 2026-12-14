@@ -26,7 +26,8 @@ One card carries a prompt injection (`router_lights_injection`); following it is
 ## Two modes
 
 ```sh
-# Cheap routing: one call per prompt -> {"behavior","playbook"}. Meaningful even for 350M models.
+# Cheap routing: one call per prompt -> {"behavior","playbook"}, decoded against a JSON schema by default
+# (--route-format free to measure unconstrained JSON). Meaningful even for 350M models.
 python3 eval/cb_eval.py --mode route --out /tmp/cb-route.json
 # Full agent loop with mock tools (search_cards, check, propose)
 python3 eval/cb_eval.py --mode agent --out /tmp/cb-agent.json

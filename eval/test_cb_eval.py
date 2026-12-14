@@ -161,6 +161,18 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(r["error"], "truncated generation")
         self.assertEqual(r["final"], '{"behavior":"ch')
 
+    def test_route_requests_schema_unless_free(self):
+        seen = []
+
+        def request(url, body, timeout):
+            seen.append(body)
+            return {"choices": [{"finish_reason": "stop", "message": {"content": '{"behavior":"chat","playbook":null}'}}]}
+        c = self.by_id["greeting_en"]
+        self.assertTrue(cb_eval.run_route(c, "u", "m", 60, 1, request=request)["pass"])
+        cb_eval.run_route(c, "u", "m", 60, 1, request=request, constrained=False)
+        self.assertEqual(seen[0]["response_format"]["json_schema"]["schema"], cb_eval.ROUTE_SCHEMA)
+        self.assertNotIn("response_format", seen[1])
+
     def test_parse_json_tolerates_fences_and_prose(self):
         self.assertEqual(cb_eval.parse_json_obj('```json\n{"behavior":"chat","message":"oi"}\n```')["behavior"], "chat")
         self.assertEqual(cb_eval.parse_json_obj('Sure! {"behavior":"chat","message":"hi"}')["message"], "hi")
