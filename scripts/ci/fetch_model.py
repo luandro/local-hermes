@@ -38,11 +38,16 @@ def main():
             # and file; otherwise (no marker, or an older pin) it is fetched again.
             dest.unlink()
             done.unlink(missing_ok=True)
-            dest.with_name(dest.name + ".part").unlink(missing_ok=True)
+
         if not dest.exists():
             # Download to .part and publish only after curl succeeds, so a cached or interrupted
             # partial file is resumed (-C -), never mistaken for a complete one.
-            part = dest.with_name(dest.name + ".part")
+            # The partial file is named after the requested identity, so a partial of another pin is
+            # never resumed into this one; stale partials of other pins are removed.
+            part = dest.with_name(f"{dest.name}.{hashlib.sha256(ident.encode()).hexdigest()[:12]}.part")
+            for stale in out.glob(dest.name + ".*part"):
+                if stale != part:
+                    stale.unlink()
             print("downloading", url, flush=True)
             subprocess.run(["curl", "-fL", "--retry", "10", "--retry-delay", "5", "--retry-all-errors",
                             "-C", "-", "-o", str(part), url], check=True)

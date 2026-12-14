@@ -110,6 +110,11 @@ def run_hermes(case, hermes, home, timeout, seed, extra_args=()):
     except subprocess.TimeoutExpired:
         _kill(proc)
         error = "timeout"
+        # The turn may still be running in the gateway. Withdraw the fixture first (late tool calls
+        # are then refused, never answered from the next case), then stop the gateway so nothing of
+        # this turn survives into the next case; the next `hermes -z` starts a fresh one.
+        case_file.unlink(missing_ok=True)
+        stop_gateway(hermes, home)
     except BaseException:  # Ctrl-C: the child is in its own session, so reap its group too
         _kill(proc)
         case_file.unlink(missing_ok=True)
