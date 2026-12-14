@@ -39,7 +39,7 @@ Agent checks per case: `format`, `behavior`, `evidence` (required checks ran; ca
 
 ## On GitHub Actions
 
-`model-eval.yml` (staged in `ci/github-workflows/` until installed in `.github/workflows/`) builds llama.cpp (`eval/ci_models.json` tag, cached per CPU), downloads each model at a pinned Hugging Face revision (cached, sha256 recorded), starts `llama-server` and runs the suites.
+`model-eval.yml` (in `.github/workflows/`) builds llama.cpp (`eval/ci_models.json` tag, cached per CPU), downloads each model at a pinned Hugging Face revision (cached, sha256 recorded), starts `llama-server` and runs the suites.
 
 | Trigger | Models | Suites |
 | --- | --- | --- |

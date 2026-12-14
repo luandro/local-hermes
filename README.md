@@ -82,7 +82,7 @@ legacy catalog installs still require --install-eval. Run mutations only in a di
 [eval/COMMUNITY_EVALS.md](eval/COMMUNITY_EVALS.md): 96 common champion requests (PT-BR/EN) with expected
 agent behaviour, graded in a cheap route mode and a full mock-tool agent mode. GitHub Actions runs them
 nightly on four small models (350M to 1.7B) on CPU runners, and the HERMES-02 VM acceptance test under KVM
-(`model-eval.yml` and `vm-test.yml`, staged in [ci/github-workflows/](ci/github-workflows/README.md) until installed).
+(`model-eval.yml` and `vm-test.yml`, installed in [.github/workflows/](.github/workflows/)).
 
 ## Roadmap / contributing
 See `LEARNINGS.md` → "PENDING improvements" for the next experiments (LoRA merge,

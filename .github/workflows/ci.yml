@@ -25,3 +25,7 @@ jobs:
         run: python3 -c "import json; [json.loads(l) for l in open('eval/prompts.jsonl') if l.strip()]; print('prompts ok')"
       - name: Bilingual ops fixture and scorer tests (no model or Docker)
         run: python3 -m unittest discover -s eval -p 'test_ops_eval.py'
+      - name: Community behaviour dataset and grader tests (no model)
+        run: cd eval && python3 -m unittest test_cb_eval -v
+      - name: Model-eval matrix planner
+        run: EVENT=pull_request python3 scripts/ci/plan_matrix.py
