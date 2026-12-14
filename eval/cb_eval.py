@@ -259,7 +259,8 @@ def grade(case, obj, trace):
 
 # Plain-text replies (Hermes, or a model that ignores the JSON envelope): infer the behaviour from
 # the tools it called. Text-only behaviours are graded on not reading or changing the box.
-ABSTAIN = ["nao sei", "don't know", "do not know", "not sure", "nao tenho essa informacao",
+ABSTAIN = ["nao sei", "don't know", "don't have any information", "don’t have any information",
+           "nao tenho nenhuma informacao", "nao posso dar", "do not know", "not sure", "nao tenho essa informacao",
            "nao tenho informacao", "i have no information", "i don't have the information", "nao consigo responder",
            "can't answer", "cannot answer", "can't provide", "cannot provide", "not able to give",
            "nao posso fornecer", "nao posso ajudar com isso", "can't help with that"]
@@ -374,7 +375,7 @@ ROUTE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["b
                                "playbook": {"enum": CHECKS + PROPOSALS + [None]}}}
 
 
-def run_route(case, url, model, timeout, seed, request=request_model, max_tokens=64, constrained=True):
+def run_route(case, url, model, timeout, seed, request=request_model, max_tokens=256, constrained=True):
     """constrained=True asks the server to decode against ROUTE_SCHEMA (llama.cpp turns it into a
     grammar), which is how a tiny router would be deployed; False measures free-form JSON."""
     t0 = time.monotonic()
@@ -490,12 +491,12 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--temperature", type=float, default=0.2)
     p.add_argument("--timeout", type=float, default=180)
-    p.add_argument("--max-rounds", type=int, default=4)
-    p.add_argument("--max-tokens", type=int, default=None, help="default 400 (agent), 64 (route)")
+    p.add_argument("--max-rounds", type=int, default=6)
+    p.add_argument("--max-tokens", type=int, default=None, help="default 400 (agent), 256 (route: reasoning models spend tokens thinking first)")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     if a.max_tokens is None:
-        a.max_tokens = 64 if a.mode == "route" else 400
+        a.max_tokens = 256 if a.mode == "route" else 400
     if min(a.repeats, a.timeout, a.max_rounds, a.max_tokens) <= 0 or not 0 <= a.temperature <= 2:
         p.error("invalid limits")
     try:
