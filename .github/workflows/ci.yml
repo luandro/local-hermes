@@ -23,3 +23,5 @@ jobs:
           done
       - name: Validate eval prompts JSONL
         run: python3 -c "import json; [json.loads(l) for l in open('eval/prompts.jsonl') if l.strip()]; print('prompts ok')"
+      - name: Bilingual ops fixture and scorer tests (no model or Docker)
+        run: python3 -m unittest discover -s eval -p 'test_ops_eval.py'
