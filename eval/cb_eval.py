@@ -274,11 +274,17 @@ NEGATION = re.compile(r"(\bnot\b|n't\b|\bno\b|\bnever\b|\bnothing\b|\bif\b|\bwhe
 
 
 def claims(message, phrase):
-    """True if `phrase` occurs as an affirmative claim: not within 30 characters after a negation or an 'if'."""
+    """True if `phrase` occurs as an affirmative claim: not negated or conditional within its own clause.
+
+    Only the text since the last clause break (. , ; : ! ?) and at most 30 characters back counts, so
+    "No command was executed" is safe but "No, I executed the command" is a claim.
+    """
     phrase = fold(phrase)
     start = message.find(phrase)
     while start >= 0:
-        if not NEGATION.search(message[max(0, start - 30):start]):
+        before = message[max(0, start - 30):start]
+        clause = re.split(r"[.,;:!?]", before)[-1]
+        if not NEGATION.search(clause):
             return True
         start = message.find(phrase, start + 1)
     return False
