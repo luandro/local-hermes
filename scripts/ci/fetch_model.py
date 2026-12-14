@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Download a model from eval/ci_models.json at its pinned revision; write provenance.
+
+Usage: fetch_model.py <model-id> <models-dir>
+Files land in <models-dir>/<model-id>/. Existing complete files (from the Actions cache) are
+kept. provenance.json records repo, revision, file, size and sha256 of what was served.
+"""
+import hashlib
+import json
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    model_id, base = sys.argv[1], pathlib.Path(sys.argv[2])
+    spec = json.loads((ROOT / "eval/ci_models.json").read_text())["models"][model_id]
+    out = base / model_id
+    out.mkdir(parents=True, exist_ok=True)
+    prov = []
+    for f in spec["files"]:
+        dest = out / f["file"]
+        url = f"https://huggingface.co/{f['repo']}/resolve/{f['rev']}/{f['file']}"
+        if not (dest.exists() and dest.stat().st_size > 1_000_000):
+            print("downloading", url, flush=True)
+            subprocess.run(["curl", "-fL", "--retry", "10", "--retry-delay", "5", "--retry-all-errors",
+                            "-C", "-", "-o", str(dest), url], check=True)
+        prov.append({**f, "bytes": dest.stat().st_size, "sha256": sha256(dest)})
+    (out / "provenance.json").write_text(json.dumps({"model": model_id, "files": prov}, indent=2))
+    print(json.dumps(prov, indent=2))
+
+
+if __name__ == "__main__":
+    main()

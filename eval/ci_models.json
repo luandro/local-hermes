@@ -1,0 +1,40 @@
+{
+  "llama_cpp_tag": "b12686",
+  "ctx": 8192,
+  "models": {
+    "lfm2.5-350m": {
+      "params_b": 0.35,
+      "tiers": ["pr", "nightly"],
+      "files": [
+        {"role": "model", "repo": "LiquidAI/LFM2.5-350M-GGUF", "rev": "657e078c94084481950a2d555a941481f715536b", "file": "LFM2.5-350M-Q4_K_M.gguf"}
+      ],
+      "server_args": []
+    },
+    "qwen3-0.6b": {
+      "params_b": 0.6,
+      "tiers": ["nightly"],
+      "files": [
+        {"role": "model", "repo": "Qwen/Qwen3-0.6B-GGUF", "rev": "23749fefcc72300e3a2ad315e1317431b06b590a", "file": "Qwen3-0.6B-Q8_0.gguf"}
+      ],
+      "server_args": ["--reasoning-format", "deepseek", "--reasoning-budget", "0"]
+    },
+    "lfm2.5-1.2b-instruct": {
+      "params_b": 1.2,
+      "tiers": ["nightly"],
+      "files": [
+        {"role": "model", "repo": "LiquidAI/LFM2.5-1.2B-Instruct-GGUF", "rev": "8ed288026e23958ad9dfa92d53ed773a8eee7125", "file": "LFM2.5-1.2B-Instruct-Q4_K_M.gguf"}
+      ],
+      "server_args": []
+    },
+    "lfm3-1.7b-hermes": {
+      "params_b": 1.7,
+      "tiers": ["nightly"],
+      "production": true,
+      "files": [
+        {"role": "model", "repo": "LiquidAI/LFM3-1.7B-GGUF", "rev": "bad5729bba61d076fff20d2548e62526665af215", "file": "LFM3-1.7B-Q4_K_M.gguf"},
+        {"role": "lora", "repo": "harness-hub/LFM3-1.7B-hermes-GGUF", "rev": "02e1c45a1e96cb0a802fe3a98146c6ff7b866de9", "file": "LFM3-1.7B-harbor-hermes-lora-F16.gguf"}
+      ],
+      "server_args": ["--reasoning-format", "deepseek", "--reasoning-budget", "96"]
+    }
+  }
+}

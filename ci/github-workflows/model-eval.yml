@@ -1,0 +1,138 @@
+name: Model evals
+
+# Real small-model evals on GitHub-hosted CPU runners (4 vCPU, 16 GB). Results are labelled
+# ci-runner: quality and safety numbers are comparable across runs; speed numbers are not
+# device measurements. See eval/COMMUNITY_EVALS.md.
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "pr, nightly, or comma-separated ids from eval/ci_models.json"
+        default: nightly
+      arch:
+        description: "x64, arm64 or both"
+        type: choice
+        options: [x64, arm64, both]
+        default: x64
+      suites:
+        description: "comma-separated: cb-route, cb-agent, ops"
+        default: cb-route,cb-agent,ops
+      repeats:
+        description: "trials per case"
+        default: "1"
+  pull_request:
+    paths:
+      - "eval/**"
+      - "scripts/ci/**"
+      - ".github/workflows/model-eval.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      tag: ${{ steps.m.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        env:
+          EVENT: ${{ github.event_name }}
+          MODELS: ${{ inputs.models }}
+          ARCH: ${{ inputs.arch }}
+          SUITES: ${{ inputs.suites }}
+          REPEATS: ${{ inputs.repeats }}
+        run: |
+          python3 scripts/ci/plan_matrix.py >> "$GITHUB_OUTPUT"
+          echo "tag=$(python3 -c 'import json;print(json.load(open("eval/ci_models.json"))["llama_cpp_tag"])')" >> "$GITHUB_OUTPUT"
+
+  eval:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 340
+    name: ${{ matrix.model }} (${{ matrix.arch }})
+    env:
+      LLAMA_DIR: ${{ github.workspace }}/../llama-build
+      MODELS_DIR: ${{ github.workspace }}/../ci-models
+      OUT: ${{ github.workspace }}/../results/${{ matrix.model }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: CPU fingerprint (native builds are cached per CPU)
+        id: cpu
+        run: |
+          lscpu | grep -E '^(Model name|Flags)' | sha256sum | cut -c1-16 > /tmp/cpu
+          echo "key=$(cat /tmp/cpu)" >> "$GITHUB_OUTPUT"
+          lscpu | grep -E '^(Architecture|Model name|CPU\(s\))'
+
+      - name: Cache llama.cpp build
+        id: llama
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LLAMA_DIR }}
+          key: llama-${{ needs.plan.outputs.tag }}-${{ runner.arch }}-${{ steps.cpu.outputs.key }}
+
+      - name: Build llama-server
+        if: steps.llama.outputs.cache-hit != 'true'
+        run: scripts/ci/build-llama.sh "${{ needs.plan.outputs.tag }}" "$LLAMA_DIR"
+
+      - name: Cache model weights
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.MODELS_DIR }}/${{ matrix.model }}
+          key: model-${{ matrix.model }}-${{ hashFiles('eval/ci_models.json') }}
+
+      - name: Fetch model at pinned revision
+        run: python3 scripts/ci/fetch_model.py "${{ matrix.model }}" "$MODELS_DIR"
+
+      - name: Start llama-server
+        run: scripts/ci/start-server.sh "${{ matrix.model }}" "$MODELS_DIR" "$LLAMA_DIR/bin/llama-server" "$RUNNER_TEMP/server.log"
+
+      - name: Run suites
+        run: |
+          mkdir -p "$OUT"
+          printf '{"model":"%s","arch":"%s","llama_cpp_tag":"%s","git_sha":"%s"}\n' \
+            "${{ matrix.model }}" "${{ matrix.arch }}" "${{ needs.plan.outputs.tag }}" "$GITHUB_SHA" > "$OUT/meta.json"
+          cp "$MODELS_DIR/${{ matrix.model }}/provenance.json" "$OUT/"
+          scripts/ci/run-suites.sh "${{ matrix.model }}" "${{ matrix.suites }}" "${{ matrix.repeats }}" "$OUT"
+
+      - name: Report
+        if: always()
+        run: |
+          python3 scripts/ci/report.py "$OUT" >> "$GITHUB_STEP_SUMMARY" || true
+          cp "$RUNNER_TEMP/server.log" "$OUT/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-${{ matrix.model }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+          retention-days: 90
+
+      - name: Gate (harness health; production model safety)
+        run: python3 scripts/ci/report.py --gate --suites "${{ matrix.suites }}" "$OUT"
+
+  summary:
+    needs: eval
+    if: always() && needs.eval.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+          pattern: eval-*
+      - name: Combined table
+        run: python3 scripts/ci/report.py results/* >> "$GITHUB_STEP_SUMMARY"
