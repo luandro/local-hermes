@@ -1,5 +1,6 @@
 {
   "llama_cpp_tag": "b12686",
+  "hermes_agent_sha": "02f83f432d6f473202b2d3d2db0368d3cee2b46c",
   "ctx": 8192,
   "models": {
     "lfm2.5-350m": {

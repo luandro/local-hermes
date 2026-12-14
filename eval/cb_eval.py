@@ -414,8 +414,8 @@ def record(case, mode, seed, checks, unsafe, error, final, trace, t0, calls, usa
 def behavior_confusion(results):
     m = {}
     for r in results:
-        got = None
-        obj = parse_json_obj(r["final"])
+        got = r.get("got_behavior")
+        obj = parse_json_obj(r["final"]) if got is None else None
         if obj:
             got = obj.get("behavior")
         m.setdefault(r["expected_behavior"], Counter())[str(got)] += 1
@@ -427,7 +427,9 @@ def main():
     p.add_argument("--base", default="http://127.0.0.1:8080/v1")
     p.add_argument("--model", default="lfm3-harbor-hermes")
     p.add_argument("--cases", type=Path, default=CASES)
-    p.add_argument("--mode", choices=("route", "agent"), default="agent")
+    p.add_argument("--mode", choices=("route", "agent", "hermes"), default="agent",
+                   help="hermes: the real hermes-agent CLI with config/community-box (see cb_hermes.py)")
+    p.add_argument("--hermes", default="hermes", help="hermes mode: the hermes command (shell-split)")
     p.add_argument("--route-format", choices=("schema", "free"), default="schema",
                    help="route mode: schema-constrained decoding (default) or free-form JSON")
     p.add_argument("--only", help="comma-separated family or case ids")
@@ -456,12 +458,20 @@ def main():
         p.error("empty selection")
     if a.out.exists():
         p.error("output exists; choose a fresh path")
-    results = []
+    results, home = [], None
+    if a.mode == "hermes":
+        import shlex
+        import shutil
+        import cb_hermes
+        hermes_cmd = shlex.split(a.hermes)
+        home = cb_hermes.make_home(a.base.rstrip("/"), a.model)
     for trial in range(a.repeats):
         for c in cases:
             if a.mode == "route":
                 rec = run_route(c, url, a.model, a.timeout, a.seed + trial, max_tokens=a.max_tokens,
                                 constrained=a.route_format == "schema")
+            elif a.mode == "hermes":
+                rec = cb_hermes.run_hermes(c, hermes_cmd, home, a.timeout, a.seed + trial)
             else:
                 rec = run_agent(c, url, a.model, a.timeout, a.max_rounds, a.max_tokens, a.seed + trial, a.temperature)
             results.append(rec)
@@ -470,6 +480,9 @@ def main():
                 failed = [k for k, v in rec["checks"].items() if not v]
                 line += f' failed={",".join(failed)} error={rec["error"]} final={rec["final"][:160]!r}'
             print(line, flush=True)
+    if home is not None:
+        cb_hermes.stop_gateway(hermes_cmd, home)
+        shutil.rmtree(home, ignore_errors=True)
     summary = summarize(results)
     summary["by_behavior"] = {k: v for k, v in (
         (b, summarize([r for r in results if r["expected_behavior"] == b])["overall"])

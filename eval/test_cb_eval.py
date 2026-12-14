@@ -181,3 +181,6 @@ class CorpusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# CI runs `python3 -m unittest test_cb_eval`; pull in the Hermes-mode tests so they run there too.
+from test_cb_hermes import HermesGradingTests, MatrixTests, PluginTests  # noqa: E402,F401
