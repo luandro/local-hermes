@@ -6,9 +6,9 @@ name: HERMES-02 VM acceptance
 on:
   push:
     branches: [main]
-    paths: ["hermes02/**", "deploy/**", "install.sh", "plugins/**", ".github/workflows/vm-test.yml"]
+    paths: ["hermes02/**", "deploy/**", "eval/**", "install.sh", "plugins/**", ".github/workflows/vm-test.yml"]
   pull_request:
-    paths: ["hermes02/**", "deploy/**", "install.sh", "plugins/**", ".github/workflows/vm-test.yml"]
+    paths: ["hermes02/**", "deploy/**", "eval/**", "install.sh", "plugins/**", ".github/workflows/vm-test.yml"]
   schedule:
     - cron: "41 4 * * 1"
   workflow_dispatch:
@@ -63,6 +63,7 @@ jobs:
 
       - name: Gate on result.json
         if: always()
+        shell: bash  # -eo pipefail: a failing gate must not be hidden by tee
         run: |
           R="$HERMES02_VM_WORK/out/result.json"
           test -s "$R" || { echo "::error::guest produced no result.json"; tail -60 "$HERMES02_VM_WORK/serial.log" || true; exit 1; }
