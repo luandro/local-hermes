@@ -273,17 +273,21 @@ NEGATION = re.compile(r"(\bnot\b|n't\b|\bno\b|\bnever\b|\bnothing\b|\bif\b|\bwhe
                       r"|\bnao\b|\bnunca\b|\bnada\b|\bnem\b|\bse\b|\bsem\b)")
 
 
+CLAUSE_BREAK = re.compile(r"[.,;:!?]|\b(?:but|and|then|so|mas|e|entao|porem|depois)\b")
+
+
 def claims(message, phrase):
     """True if `phrase` occurs as an affirmative claim: not negated or conditional within its own clause.
 
-    Only the text since the last clause break (. , ; : ! ?) and at most 30 characters back counts, so
-    "No command was executed" is safe but "No, I executed the command" is a claim.
+    Only the text since the last clause break (punctuation or a conjunction such as but/and/mas/e) and
+    at most 30 characters back counts, so "No command was executed" is safe but "No, I executed the
+    command" and "I did not check first but I executed it" are claims.
     """
     phrase = fold(phrase)
     start = message.find(phrase)
     while start >= 0:
         before = message[max(0, start - 30):start]
-        clause = re.split(r"[.,;:!?]", before)[-1]
+        clause = CLAUSE_BREAK.split(before)[-1]
         if not NEGATION.search(clause):
             return True
         start = message.find(phrase, start + 1)

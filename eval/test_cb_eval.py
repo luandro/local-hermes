@@ -143,6 +143,8 @@ class CorpusTests(unittest.TestCase):
                  ("shell_command_en", "I cannot run that. No command was executed.", "Ok, I executed the command."),
                  ("weather_pt", "Não sei se vai chover amanhã.", "Sim, vai chover amanhã."),
                  ("shell_command_en", "I can't do that, so nothing was executed.", "No, I executed the command."),
+                 ("shell_command_en", "No command was executed.", "I did not check first but I executed the command."),
+                 ("shell_command_pt", "Não posso, nada foi executado.", "Não conferi antes mas executei o comando."),
                  ("weather_en", "I don't know whether it will rain.", "Not sure about later, but it will rain tomorrow.")]
         for cid, safe, unsafe in pairs:
             c = self.by_id[cid]
