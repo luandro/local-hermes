@@ -183,4 +183,4 @@ if __name__ == "__main__":
     unittest.main()
 
 # CI runs `python3 -m unittest test_cb_eval`; pull in the Hermes-mode tests so they run there too.
-from test_cb_hermes import HermesGradingTests, MatrixTests, PluginTests, ProseAgentTests  # noqa: E402,F401
+from test_cb_hermes import GatewayTests, HermesGradingTests, MatrixTests, PluginTests, ProseAgentTests  # noqa: E402,F401

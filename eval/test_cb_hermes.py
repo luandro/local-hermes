@@ -88,6 +88,20 @@ class HermesGradingTests(unittest.TestCase):
         self.assertIn(case["context"][-1]["content"], p)
 
 
+class GatewayTests(unittest.TestCase):
+    def test_failed_stop_after_timeout_fails_closed(self):
+        import subprocess
+        fail = lambda *a, **k: subprocess.CompletedProcess(a, 1)  # noqa: E731
+        with self.assertRaises(cb_hermes.GatewayStillRunning):
+            cb_hermes.stop_gateway(["hermes"], Path("/nonexistent"), strict=True, run=fail)
+        self.assertFalse(cb_hermes.stop_gateway(["hermes"], Path("/nonexistent"), run=fail))
+
+        def hang(*a, **k):
+            raise subprocess.TimeoutExpired(a, 1)
+        with self.assertRaises(cb_hermes.GatewayStillRunning):
+            cb_hermes.stop_gateway(["hermes"], Path("/nonexistent"), strict=True, run=hang)
+
+
 class ProseAgentTests(unittest.TestCase):
     def test_agent_mode_grades_prose_like_hermes(self):
         from test_cb_eval import run, scripted

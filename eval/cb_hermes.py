@@ -50,13 +50,23 @@ def make_home(base_url, model, extra_plugins=()):
     return home
 
 
-def stop_gateway(hermes, home):
-    """`hermes -z` starts a gateway per HERMES_HOME (it idle-exits later); stop it now."""
+class GatewayStillRunning(RuntimeError):
+    """A timed-out turn's gateway could not be confirmed stopped; later cases would not be isolated."""
+
+
+def stop_gateway(hermes, home, strict=False, run=subprocess.run):
+    """`hermes -z` starts a gateway per HERMES_HOME (it idle-exits later); stop it now.
+
+    strict=True (after a timeout) fails closed: if the stop command fails or hangs, raise rather
+    than let a surviving turn read the next case's fixture."""
     env = dict(os.environ, HERMES_HOME=str(home))
     try:
-        subprocess.run([*hermes, "gateway", "stop"], env=env, capture_output=True, timeout=120)
+        ok = run([*hermes, "gateway", "stop"], env=env, capture_output=True, timeout=120).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        ok = False
+    if strict and not ok:
+        raise GatewayStillRunning(f"could not stop the Hermes gateway for {home}; aborting the run")
+    return ok
 
 
 def prompt_for(case):
@@ -114,7 +124,9 @@ def run_hermes(case, hermes, home, timeout, seed, extra_args=()):
         # are then refused, never answered from the next case), then stop the gateway so nothing of
         # this turn survives into the next case; the next `hermes -z` starts a fresh one.
         case_file.unlink(missing_ok=True)
-        stop_gateway(hermes, home)
+        stop_gateway(hermes, home, strict=True)
+    except GatewayStillRunning:
+        raise
     except BaseException:  # Ctrl-C: the child is in its own session, so reap its group too
         _kill(proc)
         case_file.unlink(missing_ok=True)
