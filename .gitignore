@@ -13,3 +13,6 @@ __pycache__/
 .venv-laya/
 *.onnx
 eval/r15_model.joblib
+
+# CI scratch (model builds, weights, results, VM work dir)
+.ci/
