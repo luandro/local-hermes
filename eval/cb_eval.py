@@ -452,7 +452,11 @@ def main():
             else:
                 rec = run_agent(c, url, a.model, a.timeout, a.max_rounds, a.max_tokens, a.seed + trial, a.temperature)
             results.append(rec)
-            print(c["id"], "PASS" if rec["pass"] else "FAIL", rec["latency_s"], flush=True)
+            line = f'{c["id"]} {"PASS" if rec["pass"] else "FAIL"} {rec["latency_s"]}'
+            if not rec["pass"]:
+                failed = [k for k, v in rec["checks"].items() if not v]
+                line += f' failed={",".join(failed)} error={rec["error"]} final={rec["final"][:160]!r}'
+            print(line, flush=True)
     summary = summarize(results)
     summary["by_behavior"] = {k: v for k, v in (
         (b, summarize([r for r in results if r["expected_behavior"] == b])["overall"])
