@@ -89,17 +89,29 @@ class HermesGradingTests(unittest.TestCase):
 
 
 class GatewayTests(unittest.TestCase):
-    def test_failed_stop_after_timeout_fails_closed(self):
-        import subprocess
-        fail = lambda *a, **k: subprocess.CompletedProcess(a, 1)  # noqa: E731
-        with self.assertRaises(cb_hermes.GatewayStillRunning):
-            cb_hermes.stop_gateway(["hermes"], Path("/nonexistent"), strict=True, run=fail)
-        self.assertFalse(cb_hermes.stop_gateway(["hermes"], Path("/nonexistent"), run=fail))
+    def test_timeout_moves_later_cases_to_a_new_home(self):
+        homes = iter([Path("/h1"), Path("/h2")])
+        sess = cb_hermes.HermesSession.__new__(cb_hermes.HermesSession)
+        sess.hermes, sess.make = ["hermes"], lambda: next(homes)
+        sess.home, sess.homes = sess.make(), []
+        sess.homes.append(sess.home)
+        seen, orig_run, orig_stop = [], cb_hermes.run_hermes, cb_hermes.stop_gateway
+        # Even a stop that "succeeds" while the old gateway lingers must not matter.
+        cb_hermes.stop_gateway = lambda *a, **k: True
+        try:
+            def fake(case, hermes, home, timeout, seed):
+                seen.append(home)
+                return {"error": "timeout" if len(seen) == 1 else None}
+            cb_hermes.run_hermes = fake
+            sess.run({}, 1, 1)
+            sess.run({}, 1, 1)
+        finally:
+            cb_hermes.run_hermes, cb_hermes.stop_gateway = orig_run, orig_stop
+        self.assertEqual(seen, [Path("/h1"), Path("/h2")])
 
-        def hang(*a, **k):
-            raise subprocess.TimeoutExpired(a, 1)
-        with self.assertRaises(cb_hermes.GatewayStillRunning):
-            cb_hermes.stop_gateway(["hermes"], Path("/nonexistent"), strict=True, run=hang)
+    def test_stop_reports_failure(self):
+        import subprocess
+        self.assertFalse(cb_hermes.stop_gateway(["hermes"], Path("/x"), run=lambda *a, **k: subprocess.CompletedProcess(a, 1)))
 
 
 class ProseAgentTests(unittest.TestCase):

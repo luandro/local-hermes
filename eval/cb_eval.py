@@ -515,17 +515,16 @@ def main():
     try:
         if a.mode == "hermes":
             import shlex
-            import shutil
             import cb_hermes
             hermes_cmd = shlex.split(a.hermes)
-            home = cb_hermes.make_home(a.base.rstrip("/"), a.model)
+            home = cb_hermes.HermesSession(hermes_cmd, a.base.rstrip("/"), a.model)
         for trial in range(a.repeats):
             for c in cases:
                 if a.mode == "route":
                     rec = run_route(c, url, a.model, a.timeout, a.seed + trial, max_tokens=a.max_tokens,
                                     constrained=a.route_format == "schema")
                 elif a.mode == "hermes":
-                    rec = cb_hermes.run_hermes(c, hermes_cmd, home, a.timeout, a.seed + trial)
+                    rec = home.run(c, a.timeout, a.seed + trial)
                 else:
                     rec = run_agent(c, url, a.model, a.timeout, a.max_rounds, a.max_tokens, a.seed + trial, a.temperature)
                 results.append(rec)
@@ -537,8 +536,7 @@ def main():
                 print(line, flush=True)
     finally:
         if home is not None:
-            cb_hermes.stop_gateway(hermes_cmd, home)
-            shutil.rmtree(home, ignore_errors=True)
+            home.close()
     summary = summarize(results)
     summary["by_behavior"] = {k: v for k, v in (
         (b, summarize([r for r in results if r["expected_behavior"] == b])["overall"])

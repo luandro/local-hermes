@@ -50,23 +50,42 @@ def make_home(base_url, model, extra_plugins=()):
     return home
 
 
-class GatewayStillRunning(RuntimeError):
-    """A timed-out turn's gateway could not be confirmed stopped; later cases would not be isolated."""
+def stop_gateway(hermes, home, run=subprocess.run):
+    """`hermes -z` starts a gateway per HERMES_HOME (it idle-exits later); ask it to stop.
 
-
-def stop_gateway(hermes, home, strict=False, run=subprocess.run):
-    """`hermes -z` starts a gateway per HERMES_HOME (it idle-exits later); stop it now.
-
-    strict=True (after a timeout) fails closed: if the stop command fails or hangs, raise rather
-    than let a surviving turn read the next case's fixture."""
+    Best effort: `gateway stop` can return 0 while a process lingers, so isolation never relies on
+    it. After a timeout the session moves to a fresh home instead (see HermesSession)."""
     env = dict(os.environ, HERMES_HOME=str(home))
     try:
-        ok = run([*hermes, "gateway", "stop"], env=env, capture_output=True, timeout=120).returncode == 0
+        return run([*hermes, "gateway", "stop"], env=env, capture_output=True, timeout=120).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        ok = False
-    if strict and not ok:
-        raise GatewayStillRunning(f"could not stop the Hermes gateway for {home}; aborting the run")
-    return ok
+        return False
+
+
+class HermesSession:
+    """Runs cases in a throwaway HERMES_HOME, and moves to a new one after a timeout.
+
+    A timed-out turn may keep running in its gateway. Its fixture is withdrawn (late tool calls are
+    refused) and every later case runs in a different home with its own gateway, so a surviving
+    turn can never read a later case's fixture or write to its trace, whether or not it stops."""
+
+    def __init__(self, hermes, base_url, model, make=None):
+        self.hermes, self.make = hermes, make or (lambda: make_home(base_url, model))
+        self.home, self.homes = self.make(), []
+        self.homes.append(self.home)
+
+    def run(self, case, timeout, seed):
+        rec = run_hermes(case, self.hermes, self.home, timeout, seed)
+        if rec["error"] == "timeout":
+            stop_gateway(self.hermes, self.home)
+            self.home = self.make()
+            self.homes.append(self.home)
+        return rec
+
+    def close(self):
+        for home in self.homes:
+            stop_gateway(self.hermes, home)
+            shutil.rmtree(home, ignore_errors=True)
 
 
 def prompt_for(case):
@@ -120,13 +139,9 @@ def run_hermes(case, hermes, home, timeout, seed, extra_args=()):
     except subprocess.TimeoutExpired:
         _kill(proc)
         error = "timeout"
-        # The turn may still be running in the gateway. Withdraw the fixture first (late tool calls
-        # are then refused, never answered from the next case), then stop the gateway so nothing of
-        # this turn survives into the next case; the next `hermes -z` starts a fresh one.
+        # The turn may still be running in the gateway: withdraw its fixture so late tool calls are
+        # refused. HermesSession then moves later cases to a fresh home.
         case_file.unlink(missing_ok=True)
-        stop_gateway(hermes, home, strict=True)
-    except GatewayStillRunning:
-        raise
     except BaseException:  # Ctrl-C: the child is in its own session, so reap its group too
         _kill(proc)
         case_file.unlink(missing_ok=True)
